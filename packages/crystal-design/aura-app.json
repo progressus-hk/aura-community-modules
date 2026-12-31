@@ -1,0 +1,282 @@
+{
+  "id": "crystal-design",
+  "version": "0.1.0",
+  "name": "Crystal Design",
+  "description": "Open-source agentic vector and UI design editor (forked from crystal-inc/crystal) adapted to Aura's Native Workbench design system with bidirectional AgHub Context feed integration.",
+  "icon": "pen-tool",
+  "entries": {
+    "ui": "dist/ui.js",
+    "backend": "dist/backend.cjs"
+  },
+  "permissions": {
+    "backend": true,
+    "wasm": true,
+    "agent.tools": true,
+    "aghub": "rw",
+    "workspace.fs": "space-root",
+    "ai.roles": ["chat", "vision", "extraction"],
+    "network.hosts": ["https://cdn.jsdelivr.net"]
+  },
+  "contributes": {
+    "views": [
+      {
+        "id": "canvas",
+        "surface": "space-module",
+        "title": "Design",
+        "description": "Full-bleed Crystal vector & UI design canvas with AgHub Context Rail",
+        "group": "workspace",
+        "icon": "pen-tool",
+        "hideTopBar": true
+      },
+      {
+        "id": "preview",
+        "surface": "artifact-tab",
+        "title": "Crystal Design",
+        "description": "Interactive Crystal design preview & review surface in the Artifact Panel",
+        "icon": "pen-tool"
+      }
+    ],
+    "commands": [
+      {
+        "id": "crystal.newDesign",
+        "title": "New Crystal Design",
+        "description": "Create a new .crystal design document in the active Space",
+        "icon": "file-plus",
+        "target": "ui"
+      },
+      {
+        "id": "crystal.syncAghub",
+        "title": "Sync Design Context to AgHub",
+        "description": "Distill design tokens, settled decisions, and open questions into the Space's mounted AgHub Context",
+        "icon": "refresh-cw",
+        "target": "backend"
+      },
+      {
+        "id": "crystal.pullTokensFromAghub",
+        "title": "Pull Design Tokens from AgHub",
+        "description": "Import semantic design tokens and brand constraints from mounted AgHub Contexts",
+        "icon": "download",
+        "target": "backend"
+      },
+      {
+        "id": "crystal.lintConstraints",
+        "title": "Lint Design Against AgHub Constraints",
+        "description": "Check active canvas tokens and colors against active AgHub constraints",
+        "icon": "shield-check",
+        "target": "backend"
+      }
+    ],
+    "agentTools": [
+      {
+        "name": "crystal_list_designs",
+        "description": "List .crystal design files in the active Space along with pages, frame counts, token sets, open comment counts, and AgHub sync status.",
+        "policy": "auto",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "name": "crystal_read_design",
+        "description": "Read a .crystal design document (JSX-like text representation) for a specific design ID and optional page ID, returning elided asset handles, token bindings, and open comments.",
+        "policy": "auto",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "designId": {
+              "type": "string",
+              "description": "Design identifier or relative .crystal file path (e.g. designs/checkout.crystal)."
+            },
+            "pageId": {
+              "type": "string",
+              "description": "Optional page identifier to scope the read window."
+            },
+            "maxChars": {
+              "type": "integer",
+              "description": "Optional character budget for the returned .crystal window (default 32000)."
+            }
+          },
+          "required": ["designId"]
+        }
+      },
+      {
+        "name": "crystal_patch_design",
+        "description": "Create or update a .crystal design document using JSX-like .crystal source, broadcast live updates to connected canvases, and present a Deliverable Card in Aura Chat.",
+        "policy": "auto",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "designId": {
+              "type": "string",
+              "description": "Design identifier (slug or relative path under designs/). Created if it does not exist."
+            },
+            "title": {
+              "type": "string",
+              "description": "Human-readable design title."
+            },
+            "crystalSource": {
+              "type": "string",
+              "description": "Updated .crystal JSX-like design source."
+            },
+            "summary": {
+              "type": "string",
+              "description": "Short summary of the visual or structural changes for the Deliverable Card."
+            },
+            "pageId": {
+              "type": "string",
+              "description": "Optional target page to focus when opening the Deliverable Card."
+            },
+            "autoOpen": {
+              "type": "boolean",
+              "description": "Whether to auto-present the Crystal tab in Aura's Artifact Panel (default true)."
+            }
+          },
+          "required": ["designId", "crystalSource"]
+        }
+      },
+      {
+        "name": "crystal_manage_tokens",
+        "description": "Inspect, upsert, or remove semantic design tokens (color, spacing, typography, radius) in a Crystal design document and check drift against AgHub design-system constraints.",
+        "policy": "auto",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "designId": {
+              "type": "string",
+              "description": "Target design identifier."
+            },
+            "action": {
+              "type": "string",
+              "enum": ["list", "upsert", "delete", "check_drift"],
+              "description": "Token operation to perform."
+            },
+            "tokens": {
+              "type": "array",
+              "description": "Tokens to upsert (required when action is 'upsert').",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "category": {
+                    "type": "string",
+                    "enum": ["color", "spacing", "typography", "radius", "shadow", "other"]
+                  },
+                  "value": { "type": "string" },
+                  "theme": { "type": "string" },
+                  "description": { "type": "string" }
+                },
+                "required": ["name", "category", "value"]
+              }
+            },
+            "tokenNames": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Token names to delete (required when action is 'delete')."
+            }
+          },
+          "required": ["designId", "action"]
+        }
+      },
+      {
+        "name": "crystal_manage_comments",
+        "description": "List, read, create, reply to, or resolve node-anchored design review comment threads on a Crystal canvas.",
+        "policy": "auto",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "designId": { "type": "string" },
+            "action": {
+              "type": "string",
+              "enum": ["list", "create", "reply", "resolve", "reopen"]
+            },
+            "status": {
+              "type": "string",
+              "enum": ["open", "resolved", "all"]
+            },
+            "threadId": { "type": "string" },
+            "nodeId": { "type": "string" },
+            "pageId": { "type": "string" },
+            "body": { "type": "string" }
+          },
+          "required": ["designId", "action"]
+        }
+      },
+      {
+        "name": "crystal_export_assets",
+        "description": "Export a Crystal design as portable .crystal source or request a rendered snapshot descriptor for visual review or handoff.",
+        "policy": "auto",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "designId": { "type": "string" },
+            "format": {
+              "type": "string",
+              "enum": ["crystal", "svg", "png", "pdf"]
+            },
+            "outputPath": {
+              "type": "string",
+              "description": "Optional relative path inside the Space folder to write the exported artifact."
+            }
+          },
+          "required": ["designId", "format"]
+        }
+      },
+      {
+        "name": "crystal_sync_aghub",
+        "description": "Synchronize a Crystal design's Living Subject summary, design tokens, settled decisions (with rejected variations), open comment questions, and .crystal file reference into the Space's mounted AgHub Context.",
+        "policy": "ask",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "designId": {
+              "type": "string",
+              "description": "Design identifier to synchronize with AgHub."
+            },
+            "contextId": {
+              "type": "string",
+              "description": "Optional target AgHub contextId (defaults to the Space's primary mounted Context)."
+            },
+            "mode": {
+              "type": "string",
+              "enum": ["preview", "changeset", "proposal"],
+              "description": "Sync mode: 'preview' returns the planned operations without writing; 'changeset' commits on rw mounts; 'proposal' creates reviewable AgHub proposals."
+            },
+            "subjectSlug": {
+              "type": "string",
+              "description": "Optional existing AgHub subject slug to patch (e.g. 'checkout' or 'design-system')."
+            },
+            "settledDecision": {
+              "type": "object",
+              "description": "Optional settled visual/UX decision to record alongside rejected canvas variations.",
+              "properties": {
+                "title": { "type": "string" },
+                "rationale": { "type": "string" },
+                "alternatives": {
+                  "type": "array",
+                  "items": { "type": "string" }
+                },
+                "consequences": {
+                  "type": "array",
+                  "items": { "type": "string" }
+                }
+              },
+              "required": ["title", "rationale"]
+            },
+            "includeOpenComments": {
+              "type": "boolean",
+              "description": "Whether to sync open canvas comment threads as AgHub open_question resources (default true)."
+            }
+          },
+          "required": ["designId"]
+        }
+      }
+    ]
+  },
+  "activationEvents": [
+    "onView:canvas",
+    "onView:preview",
+    "onCommand:crystal.syncAghub",
+    "onCommand:crystal.pullTokensFromAghub",
+    "onCommand:crystal.lintConstraints"
+  ]
+}

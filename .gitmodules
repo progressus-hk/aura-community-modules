@@ -1,0 +1,3 @@
+[submodule "packages/crystal-design/upstream"]
+	path = packages/crystal-design/upstream
+	url = https://github.com/crystal-inc/crystal.git

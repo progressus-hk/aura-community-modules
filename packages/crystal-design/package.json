@@ -1,0 +1,30 @@
+{
+  "name": "@aura-community/crystal-design",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "description": "Aura Code Module wrapping crystal-inc/crystal with Aura's Native Workbench theme and bidirectional AgHub Context feed integration.",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build:backend": "node scripts/build.mjs backend",
+    "build:ui:shell": "node scripts/build.mjs ui",
+    "build:wasm": "pnpm --dir upstream --filter @repo/render-core ensure:wasm",
+    "build:full": "pnpm build:backend && pnpm build:wasm && node scripts/build-full.mjs",
+    "package:zip": "node scripts/package-zip.mjs"
+  },
+  "dependencies": {
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "esbuild": "^0.25.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.1"
+  }
+}

@@ -1,0 +1,175 @@
+/**
+ * Aura "Native Workbench" Theme Override Layer for Crystal Design.
+ *
+ * Import AFTER `@repo/product/styles.css` so Crystal's Tailwind v4 chrome
+ * tokens resolve to Aura's `/__aura_runtime__/aura-tokens.css` variables and
+ * DESIGN.md rules without modifying upstream `@repo/ui-kit` components.
+ *
+ * Rules enforced from Aura DESIGN.md:
+ * - The One Accent Rule: single Workbench Blue for primary/focus/selection
+ * - The Native Neutral Rule: softened OS surfaces, never pure #000/#fff glare
+ * - The Flat Workbench Rule: flat tonal layers & 1px borders, no frosted glass
+ * - The No Display Voice Rule: system UI stack everywhere (overrides Gabarito)
+ * - The CJK/Latin Coexistence Rule: `text-autospace: normal` + `:lang(zh)` reset
+ *
+ * Licensed under GNU AGPL-3.0-only.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Typography: System UI stack everywhere in app chrome */
+  --font-sans: var(
+    --aura-font-ui,
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI Variable",
+    "Segoe UI",
+    sans-serif
+  );
+  --font-display: var(--font-sans);
+  --font-mono: var(
+    --aura-font-mono,
+    "JetBrains Mono",
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Monaco,
+    Consolas,
+    monospace
+  );
+
+  /* Neutral surfaces (Window Ash / Paper Panel / Sidebar Mist) */
+  --bg: var(--aura-surface-sunken, oklch(0.965 0 0));
+  --bg-secondary: var(--aura-surface-nav, oklch(0.93 0 0));
+  --bg-tertiary: var(--aura-surface-tile, oklch(0.9 0 0));
+
+  /* Flatten Crystal's translucent glass stack into Aura opaque tonal panels */
+  --surface: var(--aura-surface-base, oklch(0.99 0 0));
+  --surface-hover: var(--aura-surface-chip, oklch(0.95 0 0));
+  --surface-active: var(--aura-surface-active, oklch(0.91 0 0));
+  --surface-elevated: var(--aura-surface-base, oklch(0.99 0 0));
+  --floating-bg: var(--aura-surface-base, oklch(0.99 0 0));
+
+  /* Docked app chrome tokens */
+  --app-shell-bg: var(--aura-surface-nav, oklch(0.945 0 0));
+  --app-surface-bg: var(--aura-surface-base, oklch(0.99 0 0));
+  --app-control-bg: var(--aura-surface-chip, oklch(0.95 0 0));
+  --app-control-hover-bg: var(--aura-surface-active, oklch(0.91 0 0));
+  --app-tile-bg: var(--aura-surface-tile, oklch(0.93 0 0));
+  --app-row-hover-bg: var(--aura-surface-chip, oklch(0.94 0 0));
+  --app-menu-selected-bg: var(--aura-accent-select-bg, #eef2fb);
+  --app-field-bg: var(--aura-surface-base, oklch(0.99 0 0));
+  --app-ink: var(--aura-text-primary, oklch(0.18 0 0));
+  --app-label-muted: var(--aura-text-secondary, oklch(0.45 0 0));
+  --app-label-faint: var(--aura-text-muted, oklch(0.55 0 0));
+
+  /* The One Accent Rule: Workbench Blue across primary, accent, and AI controls */
+  --primary: oklch(0.42 0.12 255);
+  --primary-hover: oklch(0.37 0.12 255);
+  --primary-foreground: oklch(0.99 0 0);
+  --accent: var(--primary);
+  --accent-hover: var(--primary-hover);
+  --accent-foreground: var(--primary-foreground);
+  --ai: var(--primary);
+  --ai-hover: var(--primary-hover);
+
+  /* Text hierarchy */
+  --foreground: var(--aura-text-primary, oklch(0.18 0 0));
+  --foreground-secondary: var(--aura-text-secondary, oklch(0.38 0 0));
+  --foreground-muted: var(--aura-text-muted, oklch(0.48 0 0));
+  --foreground-subtle: var(--aura-text-tertiary, oklch(0.6 0 0));
+
+  /* Flat 1px structural borders (no heavy resting shadows) */
+  --border: var(--aura-border-default, oklch(0.84 0 0 / 80%));
+  --border-hover: var(--aura-border-control, oklch(0.74 0 0));
+  --border-elevated: var(--aura-border-default, oklch(0.84 0 0));
+  --app-hairline: var(--aura-border-hairline, oklch(0.9 0 0));
+  --app-control-shadow: 0 0 0 1px var(--border);
+
+  /* Canvas backdrop aligned with Window Ash */
+  --canvas-dot: oklch(0.78 0 0);
+}
+
+.dark,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: var(--aura-surface-sunken, oklch(0.17 0 0));
+  --bg-secondary: var(--aura-surface-nav, oklch(0.15 0 0));
+  --bg-tertiary: var(--aura-surface-tile, oklch(0.21 0 0));
+
+  --surface: var(--aura-surface-base, oklch(0.19 0 0));
+  --surface-hover: var(--aura-surface-chip, oklch(0.22 0 0));
+  --surface-active: var(--aura-surface-active, oklch(0.26 0 0));
+  --surface-elevated: var(--aura-surface-tile, oklch(0.21 0 0));
+  --floating-bg: var(--aura-surface-base, oklch(0.19 0 0));
+
+  --app-shell-bg: var(--aura-surface-nav, oklch(0.15 0 0));
+  --app-surface-bg: var(--aura-surface-base, oklch(0.19 0 0));
+  --app-control-bg: var(--aura-surface-chip, oklch(0.22 0 0));
+  --app-control-hover-bg: var(--aura-surface-active, oklch(0.26 0 0));
+  --app-tile-bg: var(--aura-surface-tile, oklch(0.22 0 0));
+  --app-row-hover-bg: var(--aura-surface-chip, oklch(0.22 0 0));
+  --app-menu-selected-bg: color-mix(in oklch, oklch(0.67 0.13 255) 18%, transparent);
+  --app-field-bg: var(--aura-surface-sunken, oklch(0.16 0 0));
+  --app-ink: var(--aura-text-primary, oklch(0.92 0 0));
+  --app-label-muted: var(--aura-text-secondary, oklch(0.75 0 0));
+  --app-label-faint: var(--aura-text-muted, oklch(0.6 0 0));
+
+  /* Dark-mode Workbench Blue */
+  --primary: oklch(0.67 0.13 255);
+  --primary-hover: oklch(0.72 0.13 255);
+  --primary-foreground: oklch(0.14 0 0);
+  --accent: var(--primary);
+  --accent-hover: var(--primary-hover);
+  --accent-foreground: var(--primary-foreground);
+  --ai: var(--primary);
+  --ai-hover: var(--primary-hover);
+
+  --foreground: var(--aura-text-primary, oklch(0.92 0 0));
+  --foreground-secondary: var(--aura-text-secondary, oklch(0.78 0 0));
+  --foreground-muted: var(--aura-text-muted, oklch(0.64 0 0));
+  --foreground-subtle: var(--aura-text-tertiary, oklch(0.5 0 0));
+
+  --border: var(--aura-border-default, oklch(0.28 0 0));
+  --border-hover: var(--aura-border-control, oklch(0.38 0 0));
+  --border-elevated: var(--aura-border-default, oklch(0.3 0 0));
+  --app-hairline: var(--aura-border-hairline, oklch(0.23 0 0));
+  --app-control-shadow: 0 0 0 1px var(--border);
+
+  --canvas-dot: oklch(0.32 0 0);
+}
+
+/* Global typography & CJK coexistence hygiene */
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  font-family: var(--font-sans);
+  background: var(--bg);
+  color: var(--foreground);
+  text-autospace: normal;
+  -webkit-font-smoothing: antialiased;
+}
+
+:lang(zh) {
+  letter-spacing: 0 !important;
+}
+
+/* Flat Workbench Rule: remove glassmorphism blur & resting drop shadows on chrome */
+[data-tone="panel"],
+.aura-crystal-shell [data-floating-panel] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.aura-crystal-shell :focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
