@@ -108,17 +108,13 @@ jobs:
           submodules: true
           fetch-depth: 1
 
-      - name: Setup pnpm for Crystal upstream (12.26.0)
-        uses: pnpm/action-setup@v4
-        with:
-          version: 12.26.0
-
       - name: Setup Node.js matching Crystal upstream (.node-version)
         uses: actions/setup-node@v4
         with:
           node-version-file: packages/crystal-design/upstream/.node-version
-          cache: pnpm
-          cache-dependency-path: packages/crystal-design/upstream/pnpm-lock.yaml
+
+      - name: Install pnpm matching Crystal upstream (12.26.0)
+        run: npm install -g pnpm@12.26.0
 
       - name: Download backend bundle
         uses: actions/download-artifact@v4
