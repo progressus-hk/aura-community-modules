@@ -73,7 +73,7 @@ export function createAuraProductComposition(): ProductComposition {
         schemaVersion: 1 as const,
         userId: AURA_LOCAL_USER_ID,
         edition: "free" as const,
-        revision: "aura-local-1",
+        revision: "1",
       }),
     },
   } as unknown as ProductComposition["auth"];

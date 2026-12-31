@@ -62,14 +62,16 @@ export class AuraCrystalBackendClient {
   constructor(private readonly sdk?: AuraSdkLike | null) {}
 
   private async requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-    const fetcher = this.sdk?.backend?.fetch ?? fetch;
-    const res = await fetcher(path, {
+    const reqInit: RequestInit = {
       ...init,
       headers: {
         "content-type": "application/json",
         ...(init?.headers ?? {}),
       },
-    });
+    };
+    const res = this.sdk?.backend?.fetch
+      ? await this.sdk.backend.fetch(path, reqInit)
+      : await fetch(path, reqInit);
     const data = (await res.json().catch(() => ({}))) as T & {
       error?: string;
       message?: string;

@@ -121,15 +121,6 @@ async function bootstrap() {
 
   installClientHost(createAuraCrystalClientHost(sdk));
 
-  // Ensure initial URL opens Crystal directly into the Space's local library.
-  if (!window.location.pathname.startsWith("/local/libraries/")) {
-    window.history.replaceState(
-      null,
-      "",
-      "/local/libraries/aura-space-library/workspaces/default",
-    );
-  }
-
   const root = document.getElementById("root");
   if (!root) return;
   createRoot(root).render(

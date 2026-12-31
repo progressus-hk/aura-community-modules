@@ -253,6 +253,16 @@ describe("@aura-community/crystal-design", () => {
     for (const tool of manifest.contributes.agentTools) {
       expect(tool.name).toMatch(/^[a-z][a-z0-9_]*$/);
     }
+
+    const compositionSrc = readFileSync(
+      path.resolve(
+        __dirname,
+        "../modules/crystal-design/src/ui/full/auraProductComposition.ts",
+      ),
+      "utf8",
+    );
+    const revMatch = /revision:\s*"([^"]+)"/.exec(compositionSrc);
+    expect(revMatch?.[1]).toMatch(/^(0|[1-9][0-9]*)$/);
   });
 
   it("persists .crystal files to workspace.fs, broadcasts WebSocket updates, and emits Aura Deliverable Cards", async () => {

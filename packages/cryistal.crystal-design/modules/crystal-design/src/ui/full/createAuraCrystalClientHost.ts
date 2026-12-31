@@ -46,18 +46,82 @@ function base64ToUint8(base64: string): Uint8Array {
   return out;
 }
 
-function createHashNavigation(): NavigationHost {
+function parseRouteString(raw: string): {
+  path: string;
+  query: string;
+  hash: string;
+} {
+  const hashIdx = raw.indexOf("#");
+  const hash = hashIdx >= 0 ? raw.slice(hashIdx) : "";
+  const withoutHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
+  const queryIdx = withoutHash.indexOf("?");
+  const query = queryIdx >= 0 ? withoutHash.slice(queryIdx) : "";
+  const path = (queryIdx >= 0 ? withoutHash.slice(0, queryIdx) : withoutHash) || "/";
   return {
-    currentPath: () => window.location.pathname,
-    currentQuery: () => window.location.search,
-    currentHash: () => window.location.hash,
-    replace: (path) => window.history.replaceState(null, "", path),
-    push: (path) => window.history.pushState(null, "", path),
-    back: () => window.history.back(),
-    forward: () => window.history.forward(),
+    path: path.startsWith("/") ? path : `/${path}`,
+    query,
+    hash,
+  };
+}
+
+function createHashNavigation(): NavigationHost {
+  const initialHash = window.location.hash.startsWith("#/")
+    ? window.location.hash.slice(1)
+    : "/";
+  const historyStack: string[] = [initialHash];
+  let index = 0;
+  const listeners = new Set<() => void>();
+
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
+
+  const syncHash = (target: string) => {
+    try {
+      const nextHash = `#${target.startsWith("/") ? target : `/${target}`}`;
+      if (window.location.hash !== nextHash) {
+        window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${nextHash}`);
+      }
+    } catch {
+      // Sandboxed iframe origins may restrict replaceState; in-memory stack remains authoritative.
+    }
+  };
+
+  return {
+    currentPath: () => parseRouteString(historyStack[index] ?? "/").path,
+    currentQuery: () => parseRouteString(historyStack[index] ?? "/").query,
+    currentHash: () => parseRouteString(historyStack[index] ?? "/").hash,
+    replace: (target) => {
+      historyStack[index] = target || "/";
+      syncHash(historyStack[index]!);
+      notify();
+    },
+    push: (target) => {
+      historyStack.splice(index + 1);
+      historyStack.push(target || "/");
+      index = historyStack.length - 1;
+      syncHash(historyStack[index]!);
+      notify();
+    },
+    back: () => {
+      if (index > 0) {
+        index -= 1;
+        syncHash(historyStack[index]!);
+        notify();
+      }
+    },
+    forward: () => {
+      if (index < historyStack.length - 1) {
+        index += 1;
+        syncHash(historyStack[index]!);
+        notify();
+      }
+    },
     subscribe: (listener) => {
-      window.addEventListener("popstate", listener);
-      return () => window.removeEventListener("popstate", listener);
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
     },
   };
 }
@@ -113,9 +177,10 @@ function pickBrowserFiles(request: PickFilesRequest): Promise<PickFilesResult> {
 }
 
 function createAuraLocalLibraryHost(sdk?: AuraSdkLike | null): LocalLibraryHost {
-  const fetcher = sdk?.backend?.fetch ?? fetch;
+  const doFetch = (input: string, init?: RequestInit): Promise<Response> =>
+    sdk?.backend?.fetch ? sdk.backend.fetch(input, init) : fetch(input, init);
   const api = async <T>(path: string, body?: unknown): Promise<T> => {
-    const res = await fetcher(path, {
+    const res = await doFetch(path, {
       method: body === undefined ? "GET" : "POST",
       headers: { "content-type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -268,7 +333,8 @@ function createAuraLocalLibraryHost(sdk?: AuraSdkLike | null): LocalLibraryHost 
 export function createAuraCrystalClientHost(
   sdk?: AuraSdkLike | null,
 ): ClientHost {
-  const fetcher = sdk?.backend?.fetch ?? fetch;
+  const doFetch = (input: string, init?: RequestInit): Promise<Response> =>
+    sdk?.backend?.fetch ? sdk.backend.fetch(input, init) : fetch(input, init);
   return {
     localLibrary: createAuraLocalLibraryHost(sdk),
     navigation: createHashNavigation(),
@@ -283,7 +349,7 @@ export function createAuraCrystalClientHost(
               : data instanceof Uint8Array
                 ? data
                 : new TextEncoder().encode(String(data));
-          const res = await fetcher("/api/exports/save", {
+          const res = await doFetch("/api/exports/save", {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({

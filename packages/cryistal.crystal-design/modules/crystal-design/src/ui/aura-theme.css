@@ -74,6 +74,10 @@
   --accent-foreground: var(--primary-foreground);
   --ai: var(--primary);
   --ai-hover: var(--primary-hover);
+  --app-active-bg: var(--primary);
+  --app-active-hover-bg: var(--primary-hover);
+  --app-active-fg: var(--primary-foreground);
+  --app-active-shadow: 0 0 0 1px color-mix(in oklch, var(--primary) 85%, black);
 
   /* Text hierarchy */
   --foreground: var(--aura-text-primary, oklch(0.18 0 0));
@@ -127,6 +131,10 @@
   --accent-foreground: var(--primary-foreground);
   --ai: var(--primary);
   --ai-hover: var(--primary-hover);
+  --app-active-bg: var(--primary);
+  --app-active-hover-bg: var(--primary-hover);
+  --app-active-fg: var(--primary-foreground);
+  --app-active-shadow: 0 0 0 1px color-mix(in oklch, var(--primary) 80%, white);
 
   --foreground: var(--aura-text-primary, oklch(0.92 0 0));
   --foreground-secondary: var(--aura-text-secondary, oklch(0.78 0 0));
