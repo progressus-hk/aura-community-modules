@@ -1,78 +1,129 @@
 /**
- * Full Vite build configuration for compiling Crystal's `@repo/product` +
- * `@repo/render-core` (WebGL2/Skia WASM) into an installable Aura Code Module
- * `dist/` bundle.
+ * Full Vite configuration for bundling Crystal's `@repo/product` +
+ * `@repo/render-core` (WebGL2/Skia WASM) into `packages/crystal-design/dist/`.
  *
- * Requires `packages/crystal-design/upstream` to be initialized with its pnpm
- * workspace installed and `render_core.wasm` built (`pnpm build:wasm`).
+ * Run from `packages/crystal-design/upstream` via:
+ *   pnpm --filter web exec vite build --config ../../../vite.full.config.ts
  *
  * Licensed under GNU AGPL-3.0-only.
  */
 
-import path from "node:path";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import babel from "@rolldown/plugin-babel";
+import tailwindcss from "@tailwindcss/vite";
+import react, { reactCompilerPreset } from "@vitejs/plugin-react";
+import { defineConfig, type Plugin } from "vite";
+import {
+  documentPreviewAssets,
+  documentPreviewDependencies,
+  documentPreviewPrebundle,
+  documentPreviewRuntimes,
+  documentPreviewSharedData,
+  documentPreviewSingleEngine,
+} from "./upstream/packages/client/product/scripts/document-preview-assets.ts";
+import {
+  e2eBuildFlagPlugin,
+  viteExtensions,
+} from "./upstream/packages/tooling/platform-resolution/src/index";
+import { analyticsSymbolsPlugin } from "./upstream/scripts/analytics-symbols.ts";
+import { buildAssetFileNames } from "./upstream/scripts/build-asset-names.ts";
 
-const pkgRoot = path.dirname(fileURLToPath(import.meta.url));
-const upstreamRoot = path.resolve(pkgRoot, "upstream");
+const pkgRoot = process.env.AURA_CRYSTAL_PKG_ROOT
+  ? resolve(process.env.AURA_CRYSTAL_PKG_ROOT)
+  : resolve(fileURLToPath(new URL(".", import.meta.url)));
+const upstreamRoot = resolve(pkgRoot, "upstream");
+const webRoot = resolve(upstreamRoot, "apps/web");
 
-export async function createFullViteConfig() {
-  const { defineConfig } = await import(
-    path.join(upstreamRoot, "apps/web/node_modules/vite/dist/node/index.js")
-  );
-  const react = (
-    await import(
-      path.join(
-        upstreamRoot,
-        "apps/web/node_modules/@vitejs/plugin-react/dist/index.mjs",
-      )
-    )
-  ).default;
-  const tailwindcss = (
-    await import(
-      path.join(
-        upstreamRoot,
-        "apps/web/node_modules/@tailwindcss/vite/dist/index.mjs",
-      )
-    )
-  ).default;
-  const { viteExtensions } = await import(
-    path.join(
-      upstreamRoot,
-      "packages/tooling/platform-resolution/src/index.ts",
-    )
-  );
-
-  return defineConfig({
-    root: pkgRoot,
-    base: "./",
-    resolve: {
-      dedupe: ["react", "react-dom"],
-      alias: {
-        "@": path.resolve(upstreamRoot, "packages/client/product/src"),
-        "@repo/render-core": path.resolve(
-          upstreamRoot,
-          "packages/render-core",
-        ),
-      },
-      extensions: viteExtensions({ host: "web" }),
+/**
+ * Re-anchor bare imports (`react`, `@repo/product/*`, `@repo/workspace/*`, etc.)
+ * originating from Aura wrapper files under `packages/crystal-design/src/`
+ * (outside `upstream/`) so Vite resolves them from `upstream/apps/web/`.
+ */
+function auraResolveFromWebPlugin(): Plugin {
+  const webSyntheticImporter = resolve(webRoot, "src/main.tsx");
+  const pkgPrefix = `${pkgRoot}/`;
+  const upstreamPrefix = `${upstreamRoot}/`;
+  return {
+    name: "aura-resolve-from-crystal-web",
+    async resolveId(source, importer, options) {
+      if (!importer) return null;
+      if (source === "@aura/app-sdk") return null;
+      if (
+        source.startsWith(".") ||
+        source.startsWith("/") ||
+        source.startsWith("\0") ||
+        source.startsWith("virtual:")
+      ) {
+        return null;
+      }
+      if (importer.startsWith(pkgPrefix) && !importer.startsWith(upstreamPrefix)) {
+        return this.resolve(source, webSyntheticImporter, {
+          ...options,
+          skipSelf: true,
+        });
+      }
+      return null;
     },
-    plugins: [tailwindcss(), react()],
-    worker: {
-      format: "es",
+  };
+}
+
+export default defineConfig({
+  root: webRoot,
+  publicDir: false,
+  base: "./",
+  resolve: {
+    dedupe: ["react", "react-dom"],
+    alias: {
+      "@": resolve(upstreamRoot, "packages/client/product/src"),
+      "@repo/render-core": resolve(upstreamRoot, "packages/render-core"),
     },
-    build: {
-      outDir: path.resolve(pkgRoot, "dist"),
-      emptyOutDir: false,
-      rollupOptions: {
-        input: path.resolve(pkgRoot, "src/ui/full/crystal-full-entry.tsx"),
-        external: ["@aura/app-sdk"],
-        output: {
-          entryFileNames: "ui.js",
-          assetFileNames: (assetInfo: { name?: string }) =>
-            assetInfo.name?.endsWith(".css") ? "ui.css" : "assets/[name]-[hash][extname]",
-          chunkFileNames: "chunks/[name]-[hash].js",
+    extensions: viteExtensions({ host: "web" }),
+  },
+  plugins: [
+    auraResolveFromWebPlugin(),
+    analyticsSymbolsPlugin(),
+    documentPreviewAssets(),
+    documentPreviewSharedData(),
+    documentPreviewSingleEngine(),
+    documentPreviewRuntimes({ source: "cdn" }),
+    e2eBuildFlagPlugin(),
+    tailwindcss(),
+    react(),
+    babel({ presets: [reactCompilerPreset()] }),
+  ],
+  optimizeDeps: {
+    include: ["kiwi-schema", "pako", "jszip", ...documentPreviewPrebundle].map(
+      (dependency) => `@repo/product > ${dependency}`,
+    ),
+    exclude: ["harfbuzzjs", ...documentPreviewDependencies],
+  },
+  worker: {
+    format: "es",
+    plugins: () => [
+      documentPreviewSharedData(),
+      documentPreviewRuntimes({ source: "cdn" }),
+    ],
+    rolldownOptions: { output: { assetFileNames: buildAssetFileNames } },
+  },
+  build: {
+    outDir: resolve(pkgRoot, "dist"),
+    emptyOutDir: false,
+    cssCodeSplit: false,
+    rollupOptions: {
+      input: resolve(pkgRoot, "src/ui/full/crystal-full-entry.tsx"),
+      external: ["@aura/app-sdk"],
+      output: {
+        entryFileNames: "ui.js",
+        chunkFileNames: "chunks/[name]-[hash].js",
+        assetFileNames: (assetInfo) => {
+          const names = assetInfo.names ?? (assetInfo.name ? [assetInfo.name] : []);
+          if (names.some((n) => n.endsWith(".css"))) {
+            return "ui.css";
+          }
+          return buildAssetFileNames(assetInfo);
         },
       },
     },
-  });
-}
+  },
+});

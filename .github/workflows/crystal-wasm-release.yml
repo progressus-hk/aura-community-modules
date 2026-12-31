@@ -6,9 +6,99 @@ on:
     tags:
       - "crystal-design-v*"
 
+env:
+  EMSDK_VERSION: 6.0.1
+
 jobs:
-  build-crystal-wasm-module:
+  backend-and-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm (community workspace)
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.1.2
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install community workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck & test crystal-design
+        run: |
+          pnpm typecheck
+          pnpm test
+
+      - name: Build Aura App Host backend (dist/backend.cjs)
+        run: pnpm --filter @aura-community/crystal-design build:backend
+
+      - name: Upload backend bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: crystal-design-backend
+          path: |
+            packages/crystal-design/dist/backend.cjs
+            packages/crystal-design/dist/backend.cjs.map
+          retention-days: 1
+
+  build-wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository with Crystal upstream submodule
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 1
+
+      - name: Setup Node.js 22 (for WASM export verification)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Restore cached render-core WASM build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: packages/crystal-design/upstream/packages/render-core/dist
+          key: render-core-wasm-${{ runner.os }}-${{ hashFiles('packages/crystal-design/upstream/packages/render-core/src/**', 'packages/crystal-design/upstream/packages/render-core/vendor/**', 'packages/crystal-design/upstream/packages/render-core/Cargo.toml', 'packages/crystal-design/upstream/packages/render-core/Cargo.lock', 'packages/crystal-design/upstream/packages/render-core/rust-toolchain.toml', 'packages/crystal-design/upstream/packages/render-core/scripts/*.sh') }}
+
+      - name: Install pinned Emscripten SDK (${{ env.EMSDK_VERSION }})
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$EMSDK_VERSION" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_VERSION"
+          echo "EMSDK=$RUNNER_TEMP/emsdk" >> "$GITHUB_ENV"
+
+      - name: Build Crystal Rust/Skia WebGL2 WASM renderer
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: packages/crystal-design/upstream/packages/render-core
+        run: |
+          rustup target add wasm32-unknown-emscripten
+          rustup component add rust-src
+          bash scripts/ensure-wasm.sh
+
+      - name: Upload render-core WASM artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: render-core-wasm
+          path: packages/crystal-design/upstream/packages/render-core/dist
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  build-full-module:
+    needs: [backend-and-tests, build-wasm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
       contents: write
     steps:
@@ -18,49 +108,44 @@ jobs:
           submodules: true
           fetch-depth: 1
 
-      - name: Setup pnpm
+      - name: Setup pnpm for Crystal upstream (12.26.0)
         uses: pnpm/action-setup@v4
         with:
-          version: 11.1.2
+          version: 12.26.0
 
-      - name: Setup Node.js
+      - name: Setup Node.js matching Crystal upstream (.node-version)
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: packages/crystal-design/upstream/.node-version
           cache: pnpm
+          cache-dependency-path: packages/crystal-design/upstream/pnpm-lock.yaml
 
-      - name: Setup Rust toolchain with wasm32-unknown-emscripten & rust-src
-        uses: dtolnay/rust-toolchain@stable
+      - name: Download backend bundle
+        uses: actions/download-artifact@v4
         with:
-          targets: wasm32-unknown-emscripten
-          components: rust-src
+          name: crystal-design-backend
+          path: packages/crystal-design/dist
 
-      - name: Setup Emscripten SDK (emsdk)
-        uses: mymindstorm/setup-emsdk@v14
+      - name: Download render-core WASM build
+        uses: actions/download-artifact@v4
         with:
-          version: latest
+          name: render-core-wasm
+          path: packages/crystal-design/upstream/packages/render-core/dist
 
-      - name: Install community monorepo dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Install Crystal upstream workspace dependencies
+        working-directory: packages/crystal-design/upstream
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
-      - name: Run typecheck & tests
-        run: |
-          pnpm typecheck
-          pnpm test
-
-      - name: Build Aura App Host backend bundle
-        run: pnpm --filter @aura-community/crystal-design build:backend
-
-      - name: Build Crystal Rust/Skia WebGL2 WASM renderer
-        run: pnpm --filter @aura-community/crystal-design build:wasm
-
-      - name: Install upstream web workspace dependencies & build full Crystal UI
-        run: |
-          pnpm --dir packages/crystal-design/upstream install --ignore-scripts
-          node packages/crystal-design/scripts/build-full.mjs
+      - name: Build full Crystal Skia/WASM UI bundle into dist/
+        run: node packages/crystal-design/scripts/build-full.mjs
 
       - name: Package installable Aura Code Module zip
-        run: pnpm --filter @aura-community/crystal-design package:zip
+        run: node packages/crystal-design/scripts/package-zip.mjs
+
+      - name: Verify zip size & manifest contents
+        run: |
+          ls -lh packages/crystal-design/crystal-design.zip
+          unzip -l packages/crystal-design/crystal-design.zip | head -n 60
 
       - name: Upload crystal-design.zip artifact
         uses: actions/upload-artifact@v4
