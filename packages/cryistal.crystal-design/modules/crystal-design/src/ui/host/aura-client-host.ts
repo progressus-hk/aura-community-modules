@@ -33,6 +33,7 @@ export interface AuraSdkLike {
     params?: Record<string, unknown>;
   }>;
   ui?: {
+    toast?: (input: string | { title: string; variant?: string }) => Promise<void>;
     showToast?: (input: string | { title: string; variant?: string }) => Promise<void>;
     onThemeChange?: (
       listener: (theme: "light" | "dark", tokens?: Record<string, string>) => void,

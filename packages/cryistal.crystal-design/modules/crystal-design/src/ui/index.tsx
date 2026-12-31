@@ -563,10 +563,15 @@ async function mount() {
   if (!sdk) {
     try {
       const mod = (await import("@aura/app-sdk")) as {
-        connectAuraAppSdk?: () => AuraSdkLike;
+        connectAuraAppSdk?: () => Promise<AuraSdkLike>;
         createAuraClient?: () => AuraSdkLike;
       };
-      sdk = mod.connectAuraAppSdk?.() ?? mod.createAuraClient?.() ?? null;
+      if (typeof mod.createAuraClient === "function") {
+        sdk = mod.createAuraClient();
+        await sdk.ready?.().catch(() => undefined);
+      } else if (typeof mod.connectAuraAppSdk === "function") {
+        sdk = await mod.connectAuraAppSdk();
+      }
     } catch {
       sdk = null;
     }

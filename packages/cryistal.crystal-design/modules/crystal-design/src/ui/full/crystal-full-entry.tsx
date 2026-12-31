@@ -96,7 +96,9 @@ function FullCrystalAuraShell({ sdk }: { sdk: AuraSdkLike | null }) {
           client={client}
           design={activeDoc}
           onDesignUpdated={setActiveDoc}
-          onToast={(msg) => void sdk?.ui?.showToast?.(msg)}
+          onToast={(msg) =>
+            void (sdk?.ui?.toast?.(msg) ?? sdk?.ui?.showToast?.(msg))
+          }
         />
       )}
       <Toaster />
@@ -104,16 +106,35 @@ function FullCrystalAuraShell({ sdk }: { sdk: AuraSdkLike | null }) {
   );
 }
 
+function stripOneTimeSessionParam() {
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("__aura_session")) {
+      url.searchParams.delete("__aura_session");
+      window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    }
+  } catch {
+    // Ignore history restrictions in constrained iframe origins.
+  }
+}
+
 async function bootstrap() {
+  stripOneTimeSessionParam();
+
   let sdk: AuraSdkLike | null =
     (window as unknown as { aura?: AuraSdkLike }).aura ?? null;
   if (!sdk) {
     try {
       const mod = (await import("@aura/app-sdk")) as {
-        connectAuraAppSdk?: () => AuraSdkLike;
+        connectAuraAppSdk?: () => Promise<AuraSdkLike>;
         createAuraClient?: () => AuraSdkLike;
       };
-      sdk = mod.connectAuraAppSdk?.() ?? mod.createAuraClient?.() ?? null;
+      if (typeof mod.createAuraClient === "function") {
+        sdk = mod.createAuraClient();
+        await sdk.ready?.().catch(() => undefined);
+      } else if (typeof mod.connectAuraAppSdk === "function") {
+        sdk = await mod.connectAuraAppSdk();
+      }
     } catch {
       sdk = null;
     }
