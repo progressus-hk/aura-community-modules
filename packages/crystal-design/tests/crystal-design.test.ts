@@ -447,4 +447,132 @@ describe("@aura-community/crystal-design", () => {
       (fakeAghub.proposals[0] as { governanceReason?: string }).governanceReason,
     ).toBe("ro_mount_suggestion");
   });
+
+  it("persists Crystal LocalLibrary journals, CAS KV, reservations, binary exports, and AgHub VFS read routes", async () => {
+    const writtenBinaries = new Map<string, string>();
+    const fs: WorkspaceFsCapability = {
+      ...createMemoryWorkspaceFs(),
+      async writeBytes(relPath: string, bytesBase64: string) {
+        writtenBinaries.set(relPath, bytesBase64);
+      },
+    };
+    const state = createMemoryState();
+    const baseAghub = createFakeAghub("rw");
+    const enhancedAghub: AghubCapability = {
+      ...baseAghub.api,
+      async listTree() {
+        return [{ uri: "aghub://contexts/acme-q3/subjects/design-system" }];
+      },
+      async getOverview(input) {
+        return { uri: input.uri, summary: "L1 overview" };
+      },
+      async readResource(input) {
+        return { uri: input.uri, section: input.section ?? null, body: "L2 body" };
+      },
+      async getWhy(input) {
+        return { uri: input.uri, facts: ["Evidence A"] };
+      },
+      async assembleMountPack() {
+        return { markdown: "# L0 Mount Pack" };
+      },
+    };
+
+    const mod = activate({ workspace: { fs }, state, aghub: enhancedAghub });
+
+    // 1. Health reports enhanced capabilities
+    const health = (await (
+      await mod.fetch(new Request("http://localhost/api/health"))
+    ).json()) as { hasWriteBytes: boolean; hasAghubVfs: boolean };
+    expect(health.hasWriteBytes).toBe(true);
+    expect(health.hasAghubVfs).toBe(true);
+
+    // 2. LocalLibrary journal append -> restart -> reload durability
+    await mod.fetch(
+      new Request("http://localhost/api/library/open", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ libraryId: "lib-space-1" }),
+      }),
+    );
+    const reserve = (await (
+      await mod.fetch(
+        new Request("http://localhost/api/library/reservations/reserve", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ workspaceId: "ws-1", attemptId: "att-1" }),
+        }),
+      )
+    ).json()) as { token: string; libraryId: string; workspaceId: string; attemptId: string };
+    expect(reserve.libraryId).toBe("lib-space-1");
+
+    const appendRes = (await (
+      await mod.fetch(
+        new Request("http://localhost/api/library/streams/append", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            streamId: "ws-1",
+            operationId: "op-1",
+            updateBase64: Buffer.from("yjs-delta-1").toString("base64"),
+          }),
+        }),
+      )
+    ).json()) as { sequence: string };
+    expect(appendRes.sequence).toBe("1");
+
+    // CAS KV write
+    const casRes = (await (
+      await mod.fetch(
+        new Request("http://localhost/api/library/kv/cas", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            key: "meta:title",
+            expectedVersion: null,
+            valueBase64: Buffer.from("hello").toString("base64"),
+          }),
+        }),
+      )
+    ).json()) as { applied: boolean; version: string };
+    expect(casRes.applied).toBe(true);
+
+    // Simulate Aura restart against same aura.state
+    const modAfterRestart = activate({ workspace: { fs }, state, aghub: enhancedAghub });
+    const loadedStream = (await (
+      await modAfterRestart.fetch(
+        new Request("http://localhost/api/library/streams/ws-1"),
+      )
+    ).json()) as { updatesBase64: string[] };
+    expect(loadedStream.updatesBase64).toEqual([
+      Buffer.from("yjs-delta-1").toString("base64"),
+    ]);
+
+    // 3. Binary export save via workspace.fs.writeBytes
+    const pngBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
+    const exportResp = await modAfterRestart.fetch(
+      new Request("http://localhost/api/exports/save", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ filename: "hero.png", bytesBase64: pngBase64 }),
+      }),
+    );
+    expect(exportResp.status).toBe(200);
+    expect(writtenBinaries.get("designs/exports/hero.png")).toBe(pngBase64);
+
+    // 4. AgHub VFS read endpoints
+    const treeData = (await (
+      await modAfterRestart.fetch(new Request("http://localhost/api/aghub/tree"))
+    ).json()) as { available: boolean; nodes: unknown[] };
+    expect(treeData.available).toBe(true);
+    expect(treeData.nodes).toHaveLength(1);
+
+    const readData = (await (
+      await modAfterRestart.fetch(
+        new Request(
+          "http://localhost/api/aghub/read?uri=aghub://contexts/acme-q3/subjects/design-system&section=tokens",
+        ),
+      )
+    ).json()) as { resource: { section: string; body: string } };
+    expect(readData.resource).toMatchObject({ section: "tokens", body: "L2 body" });
+  });
 });

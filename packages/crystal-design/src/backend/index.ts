@@ -20,6 +20,10 @@ import type {
   ModuleFetchHandler,
   ModuleWebSocketHandler,
 } from "./host-types";
+import {
+  CrystalLocalLibraryStore,
+  type LibraryReservation,
+} from "./local-library-store";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -47,6 +51,7 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
   const aghubApi = ctx.aghub ?? ctx.host?.aghub ?? ctx.capabilities?.aghub;
 
   const hub = new CrystalDocumentHub(workspaceFs, stateApi);
+  const libraryStore = new CrystalLocalLibraryStore(stateApi);
   const aghubFeed = new CrystalAghubFeedService(aghubApi, aiApi);
   const tools = createCrystalAgentTools({ hub, aghubFeed, workspaceFs });
 
@@ -142,15 +147,213 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
           ok: true,
           moduleId: ctx.moduleId ?? "crystal-design",
           hasWorkspaceFs: Boolean(workspaceFs),
+          hasWriteBytes: typeof workspaceFs?.writeBytes === "function",
           hasAghub: Boolean(aghubApi),
+          hasAghubVfs: typeof aghubApi?.readResource === "function",
         });
       }
 
+      // ---- Durable LocalLibraryHost endpoints for full Crystal WASM editor ----
+      if (method === "POST" && pathname === "/api/library/open") {
+        const body = await readJsonBody(request);
+        const res = await libraryStore.open(
+          typeof body.libraryId === "string" ? body.libraryId : undefined,
+        );
+        return jsonResponse(res);
+      }
+
+      const streamLoadMatch = /^\/api\/library\/streams\/([^/]+)$/.exec(pathname);
+      if (streamLoadMatch && method === "GET") {
+        const streamId = decodeURIComponent(streamLoadMatch[1]!);
+        return jsonResponse(await libraryStore.loadStream(streamId));
+      }
+
+      if (method === "POST" && pathname === "/api/library/streams/append") {
+        const body = await readJsonBody(request);
+        const receipt = await libraryStore.appendStream({
+          streamId: String(body.streamId ?? ""),
+          operationId: String(body.operationId ?? ""),
+          updateBase64: String(body.updateBase64 ?? ""),
+        });
+        return jsonResponse(receipt);
+      }
+
+      if (method === "POST" && pathname === "/api/library/streams/migration") {
+        const body = await readJsonBody(request);
+        const receipt = await libraryStore.publishMigration({
+          streamId: String(body.streamId ?? ""),
+          operationId: String(body.operationId ?? ""),
+          expectedSequence: String(body.expectedSequence ?? "0"),
+          updateBase64: String(body.updateBase64 ?? ""),
+        });
+        return jsonResponse(receipt);
+      }
+
+      if (method === "POST" && pathname === "/api/library/streams/checkpoint") {
+        const body = await readJsonBody(request);
+        await libraryStore.checkpointStream({
+          streamId: String(body.streamId ?? ""),
+          throughSequence: String(body.throughSequence ?? "0"),
+          snapshotBase64: String(body.snapshotBase64 ?? ""),
+        });
+        return jsonResponse({ ok: true });
+      }
+
+      const receiptMatch = /^\/api\/library\/receipts\/([^/]+)$/.exec(pathname);
+      if (receiptMatch && method === "GET") {
+        const operationId = decodeURIComponent(receiptMatch[1]!);
+        const receipt = await libraryStore.resolveReceipt(operationId);
+        return jsonResponse({ receipt });
+      }
+
+      if (method === "POST" && pathname === "/api/library/kv/get-many") {
+        const body = await readJsonBody(request);
+        const keys = Array.isArray(body.keys)
+          ? body.keys.filter((k): k is string => typeof k === "string")
+          : [];
+        return jsonResponse({ entries: await libraryStore.getManyKv(keys) });
+      }
+
+      if (method === "POST" && pathname === "/api/library/kv/cas") {
+        const body = await readJsonBody(request);
+        return jsonResponse(
+          await libraryStore.compareExchangeKv({
+            key: String(body.key ?? ""),
+            expectedVersion:
+              typeof body.expectedVersion === "string"
+                ? body.expectedVersion
+                : null,
+            valueBase64:
+              typeof body.valueBase64 === "string" ? body.valueBase64 : null,
+          }),
+        );
+      }
+
+      if (method === "POST" && pathname === "/api/library/reservations/reserve") {
+        const body = await readJsonBody(request);
+        return jsonResponse(
+          await libraryStore.reserveWorkspace(
+            String(body.workspaceId ?? ""),
+            String(body.attemptId ?? ""),
+          ),
+        );
+      }
+
+      if (method === "POST" && pathname === "/api/library/reservations/inspect") {
+        const body = await readJsonBody(request);
+        const state = await libraryStore.inspectReservation(
+          body.reservation as LibraryReservation,
+        );
+        return jsonResponse({ state });
+      }
+
+      if (
+        method === "POST" &&
+        pathname === "/api/library/reservations/transition"
+      ) {
+        const body = await readJsonBody(request);
+        const action = body.action as
+          | "restart"
+          | "populated"
+          | "published"
+          | "release";
+        await libraryStore.transitionReservation(
+          body.reservation as LibraryReservation,
+          action,
+        );
+        return jsonResponse({ ok: true });
+      }
+
+      // ---- Binary export persistence via Aura workspace.fs.writeBytes ----
+      if (method === "POST" && pathname === "/api/exports/save") {
+        const body = await readJsonBody(request);
+        const filename = String(body.filename ?? "").replace(/[^a-zA-Z0-9._-]/g, "_");
+        const bytesBase64 =
+          typeof body.bytesBase64 === "string" ? body.bytesBase64 : "";
+        if (!filename || !bytesBase64) {
+          return jsonResponse(
+            { error: "filename and bytesBase64 are required" },
+            400,
+          );
+        }
+        if (!workspaceFs?.writeBytes) {
+          return jsonResponse(
+            { error: "workspace_write_bytes_unavailable" },
+            501,
+          );
+        }
+        const relPath = `designs/exports/${filename}`;
+        await workspaceFs.writeBytes(relPath, bytesBase64);
+        return jsonResponse({ ok: true, path: relPath });
+      }
+
+      // ---- AgHub Context Feed & VFS endpoints ----
       if (method === "GET" && pathname === "/api/aghub/feed") {
         const contextId = url.searchParams.get("contextId") ?? undefined;
         const query = url.searchParams.get("q") ?? undefined;
         const feed = await aghubFeed.getContextFeed({ contextId, query });
         return jsonResponse(feed);
+      }
+
+      if (method === "GET" && pathname === "/api/aghub/tree") {
+        if (!aghubApi?.listTree) {
+          return jsonResponse({ available: false, nodes: [] });
+        }
+        const uri = url.searchParams.get("uri") ?? undefined;
+        return jsonResponse({
+          available: true,
+          nodes: await aghubApi.listTree(uri ? { uri } : undefined),
+        });
+      }
+
+      if (method === "GET" && pathname === "/api/aghub/overview") {
+        const uri = url.searchParams.get("uri") ?? "";
+        if (!uri) return jsonResponse({ error: "uri is required" }, 400);
+        if (!aghubApi?.getOverview) {
+          return jsonResponse({ available: false, overview: null });
+        }
+        return jsonResponse({
+          available: true,
+          overview: await aghubApi.getOverview({ uri }),
+        });
+      }
+
+      if (method === "GET" && pathname === "/api/aghub/read") {
+        const uri = url.searchParams.get("uri") ?? "";
+        if (!uri) return jsonResponse({ error: "uri is required" }, 400);
+        const section = url.searchParams.get("section") ?? undefined;
+        if (!aghubApi?.readResource) {
+          return jsonResponse({ available: false, resource: null });
+        }
+        return jsonResponse({
+          available: true,
+          resource: await aghubApi.readResource({
+            uri,
+            ...(section ? { section } : {}),
+          }),
+        });
+      }
+
+      if (method === "GET" && pathname === "/api/aghub/why") {
+        const uri = url.searchParams.get("uri") ?? "";
+        if (!uri) return jsonResponse({ error: "uri is required" }, 400);
+        if (!aghubApi?.getWhy) {
+          return jsonResponse({ available: false, why: null });
+        }
+        return jsonResponse({
+          available: true,
+          why: await aghubApi.getWhy({ uri }),
+        });
+      }
+
+      if (method === "GET" && pathname === "/api/aghub/mount-pack") {
+        if (!aghubApi?.assembleMountPack) {
+          return jsonResponse({ available: false, mountPack: null });
+        }
+        return jsonResponse({
+          available: true,
+          mountPack: await aghubApi.assembleMountPack(),
+        });
       }
 
       if (method === "GET" && pathname === "/api/designs") {

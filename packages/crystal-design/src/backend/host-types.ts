@@ -86,12 +86,27 @@ export interface AghubCapability {
    * Optional progressive-disclosure VFS methods (Milestone 1 Aura host upgrade).
    * Used automatically when present, with graceful fallback to `listResources`.
    */
-  listTree?(input?: { contextId?: string }): Promise<unknown>;
+  listTree?(input?: {
+    uri?: string;
+    includeCounts?: boolean;
+  }): Promise<unknown>;
   getOverview?(input: { uri: string }): Promise<unknown>;
-  readResource?(input: { uri: string; section?: string }): Promise<unknown>;
-  search?(input: { query: string; kinds?: readonly string[]; limit?: number }): Promise<unknown>;
+  readResource?(input: {
+    uri: string;
+    section?: string;
+    revision?: number;
+  }): Promise<unknown>;
+  search?(input: {
+    query: string;
+    kinds?: readonly string[];
+    limit?: number;
+    asOf?: string;
+  }): Promise<unknown>;
   getWhy?(input: { uri: string }): Promise<unknown>;
-  assembleMountPack?(input?: { maxTokens?: number }): Promise<unknown>;
+  assembleMountPack?(input?: {
+    maxTokens?: number;
+    maxSubjects?: number;
+  }): Promise<unknown>;
 }
 
 export interface ModuleCapabilitiesBag {

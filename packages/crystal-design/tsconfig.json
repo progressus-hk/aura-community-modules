@@ -15,5 +15,11 @@
     "types": ["node"]
   },
   "include": ["src/**/*.ts", "src/**/*.tsx", "tests/**/*.ts", "scripts/**/*.mjs"],
-  "exclude": ["node_modules", "dist", "upstream"]
+  "exclude": [
+    "node_modules",
+    "dist",
+    "upstream",
+    "src/ui/full",
+    "vite.full.config.ts"
+  ]
 }

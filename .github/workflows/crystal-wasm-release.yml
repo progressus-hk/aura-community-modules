@@ -1,0 +1,75 @@
+name: Build & Release Crystal WASM Aura Module
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "crystal-design-v*"
+
+jobs:
+  build-crystal-wasm-module:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository with Crystal upstream submodule
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.1.2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust toolchain with wasm32-unknown-emscripten & rust-src
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-emscripten
+          components: rust-src
+
+      - name: Setup Emscripten SDK (emsdk)
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      - name: Install community monorepo dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run typecheck & tests
+        run: |
+          pnpm typecheck
+          pnpm test
+
+      - name: Build Aura App Host backend bundle
+        run: pnpm --filter @aura-community/crystal-design build:backend
+
+      - name: Build Crystal Rust/Skia WebGL2 WASM renderer
+        run: pnpm --filter @aura-community/crystal-design build:wasm
+
+      - name: Install upstream web workspace dependencies & build full Crystal UI
+        run: |
+          pnpm --dir packages/crystal-design/upstream install --ignore-scripts
+          node packages/crystal-design/scripts/build-full.mjs
+
+      - name: Package installable Aura Code Module zip
+        run: pnpm --filter @aura-community/crystal-design package:zip
+
+      - name: Upload crystal-design.zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: crystal-design-aura-module
+          path: packages/crystal-design/crystal-design.zip
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/crystal-design-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: packages/crystal-design/crystal-design.zip
