@@ -23,7 +23,8 @@ import { fileURLToPath } from "node:url";
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const upstreamRoot = path.join(pkgRoot, "upstream");
 const webRoot = path.join(upstreamRoot, "apps/web");
-const distDir = path.join(pkgRoot, "dist");
+const moduleRoot = path.join(pkgRoot, "modules/crystal-design");
+const distDir = path.join(moduleRoot, "dist");
 const wasmDist = path.join(upstreamRoot, "packages/render-core/dist");
 
 const wasmFile = path.join(wasmDist, "render_core.wasm");
@@ -32,7 +33,7 @@ const glueFile = path.join(wasmDist, "render_core.js");
 if (!existsSync(wasmFile) || !existsSync(glueFile)) {
   console.error(
     "Missing compiled Crystal WASM renderer artifacts in upstream/packages/render-core/dist.\n" +
-      "Run `bash scripts/ensure-wasm.sh` inside packages/crystal-design/upstream/packages/render-core first.",
+      "Run `bash scripts/ensure-wasm.sh` inside packages/cryistal.crystal-design/upstream/packages/render-core first.",
   );
   process.exit(1);
 }

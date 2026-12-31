@@ -3,18 +3,19 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import activate from "../src/backend/index";
+import activate from "../modules/crystal-design/src/backend/index";
 import type {
   AghubCapability,
   HostWebSocketConnection,
   ModuleActivationContext,
   StateCapability,
   WorkspaceFsCapability,
-} from "../src/backend/host-types";
-import type { AgHubMountSummary } from "../src/shared/types";
+} from "../modules/crystal-design/src/backend/host-types";
+import type { AgHubMountSummary } from "../modules/crystal-design/src/shared/types";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const MANIFEST_PATH = path.resolve(__dirname, "../aura-app.json");
+const PLUGIN_MANIFEST_PATH = path.resolve(__dirname, "../plugin.json");
+const MANIFEST_PATH = path.resolve(__dirname, "../modules/crystal-design/aura-app.json");
 
 function createMemoryState(): StateCapability {
   const store = new Map<string, unknown>();
@@ -207,7 +208,19 @@ function createFakeAghub(mode: "rw" | "ro" = "rw"): {
 }
 
 describe("@aura-community/crystal-design", () => {
-  it("declares a valid Aura Code Module manifest with wasm, aghub, and lower_snake_case tools", () => {
+  it("declares valid Aura plugin.json and module aura-app.json manifests with version parity", () => {
+    const plugin = JSON.parse(readFileSync(PLUGIN_MANIFEST_PATH, "utf8")) as {
+      name: string;
+      version: string;
+      license: string;
+      extensions: {
+        "com.progressushk.aura": {
+          kind: string;
+          modules: string[];
+          engines: { aura: string };
+        };
+      };
+    };
     const manifest = JSON.parse(readFileSync(MANIFEST_PATH, "utf8")) as {
       id: string;
       version: string;
@@ -219,6 +232,13 @@ describe("@aura-community/crystal-design", () => {
       };
     };
 
+    expect(plugin.name).toBe("cryistal.crystal-design");
+    expect(plugin.license).toBe("AGPL-3.0-only");
+    expect(plugin.extensions["com.progressushk.aura"].kind).toBe("plugin");
+    expect(plugin.extensions["com.progressushk.aura"].modules).toContain(
+      "./modules/crystal-design",
+    );
+    expect(manifest.version).toBe(plugin.version);
     expect(manifest.id).toMatch(/^[a-z][a-z0-9-]{1,47}$/);
     expect(manifest.version).toMatch(/^\d+\.\d+\.\d+/);
     expect(manifest.entries.ui).toBe("dist/ui.js");

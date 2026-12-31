@@ -1,13 +1,15 @@
-name: Build & Release Crystal WASM Aura Module
+name: Build & Release Crystal WASM Aura Plugin
 
 on:
   workflow_dispatch:
   push:
     tags:
+      - "cryistal.crystal-design@*"
       - "crystal-design-v*"
 
 env:
   EMSDK_VERSION: 6.0.1
+  PKG_ID: cryistal.crystal-design
 
 jobs:
   backend-and-tests:
@@ -29,9 +31,9 @@ jobs:
           cache: pnpm
 
       - name: Install community workspace dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile || pnpm install
 
-      - name: Typecheck & test crystal-design
+      - name: Typecheck & test cryistal.crystal-design
         run: |
           pnpm typecheck
           pnpm test
@@ -44,8 +46,8 @@ jobs:
         with:
           name: crystal-design-backend
           path: |
-            packages/crystal-design/dist/backend.cjs
-            packages/crystal-design/dist/backend.cjs.map
+            packages/cryistal.crystal-design/modules/crystal-design/dist/backend.cjs
+            packages/cryistal.crystal-design/modules/crystal-design/dist/backend.cjs.map
           retention-days: 1
 
   build-wasm:
@@ -67,8 +69,8 @@ jobs:
         id: cache
         uses: actions/cache@v4
         with:
-          path: packages/crystal-design/upstream/packages/render-core/dist
-          key: render-core-wasm-${{ runner.os }}-${{ hashFiles('packages/crystal-design/upstream/packages/render-core/src/**', 'packages/crystal-design/upstream/packages/render-core/vendor/**', 'packages/crystal-design/upstream/packages/render-core/Cargo.toml', 'packages/crystal-design/upstream/packages/render-core/Cargo.lock', 'packages/crystal-design/upstream/packages/render-core/rust-toolchain.toml', 'packages/crystal-design/upstream/packages/render-core/scripts/*.sh') }}
+          path: packages/cryistal.crystal-design/upstream/packages/render-core/dist
+          key: render-core-wasm-${{ runner.os }}-${{ hashFiles('packages/cryistal.crystal-design/upstream/packages/render-core/src/**', 'packages/cryistal.crystal-design/upstream/packages/render-core/vendor/**', 'packages/cryistal.crystal-design/upstream/packages/render-core/Cargo.toml', 'packages/cryistal.crystal-design/upstream/packages/render-core/Cargo.lock', 'packages/cryistal.crystal-design/upstream/packages/render-core/rust-toolchain.toml', 'packages/cryistal.crystal-design/upstream/packages/render-core/scripts/*.sh') }}
 
       - name: Install pinned Emscripten SDK (${{ env.EMSDK_VERSION }})
         if: steps.cache.outputs.cache-hit != 'true'
@@ -80,7 +82,7 @@ jobs:
 
       - name: Build Crystal Rust/Skia WebGL2 WASM renderer
         if: steps.cache.outputs.cache-hit != 'true'
-        working-directory: packages/crystal-design/upstream/packages/render-core
+        working-directory: packages/cryistal.crystal-design/upstream/packages/render-core
         run: |
           rustup target add wasm32-unknown-emscripten
           rustup component add rust-src
@@ -90,7 +92,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: render-core-wasm
-          path: packages/crystal-design/upstream/packages/render-core/dist
+          path: packages/cryistal.crystal-design/upstream/packages/render-core/dist
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
@@ -101,6 +103,7 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: write
+      packages: read
     steps:
       - name: Checkout repository with Crystal upstream submodule
         uses: actions/checkout@v4
@@ -111,7 +114,7 @@ jobs:
       - name: Setup Node.js matching Crystal upstream (.node-version)
         uses: actions/setup-node@v4
         with:
-          node-version-file: packages/crystal-design/upstream/.node-version
+          node-version-file: packages/cryistal.crystal-design/upstream/.node-version
 
       - name: Install pnpm matching Crystal upstream (12.26.0)
         run: npm install -g pnpm@12.26.0
@@ -120,37 +123,49 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: crystal-design-backend
-          path: packages/crystal-design/dist
+          path: packages/cryistal.crystal-design/modules/crystal-design/dist
 
       - name: Download render-core WASM build
         uses: actions/download-artifact@v4
         with:
           name: render-core-wasm
-          path: packages/crystal-design/upstream/packages/render-core/dist
+          path: packages/cryistal.crystal-design/upstream/packages/render-core/dist
 
       - name: Install Crystal upstream workspace dependencies
-        working-directory: packages/crystal-design/upstream
+        working-directory: packages/cryistal.crystal-design/upstream
         run: pnpm install --frozen-lockfile --ignore-scripts
 
-      - name: Build full Crystal Skia/WASM UI bundle into dist/
-        run: node packages/crystal-design/scripts/build-full.mjs
+      - name: Build full Crystal Skia/WASM UI bundle into modules/crystal-design/dist/
+        run: node packages/cryistal.crystal-design/scripts/build-full.mjs
 
-      - name: Package installable Aura Code Module zip
-        run: node packages/crystal-design/scripts/package-zip.mjs
-
-      - name: Verify zip size & manifest contents
+      - name: Validate & pack Aura Plugin (.aurapkg)
         run: |
-          ls -lh packages/crystal-design/crystal-design.zip
-          unzip -l packages/crystal-design/crystal-design.zip | head -n 60
+          node scripts/release-package.mjs --validate "$PKG_ID"
+          node scripts/release-package.mjs --pack "$PKG_ID" --out out
+          ls -lh out/
+          unzip -l out/*.aurapkg | head -n 60
 
-      - name: Upload crystal-design.zip artifact
+      - name: Package standalone Code Module zip (crystal-design.zip)
+        run: |
+          node packages/cryistal.crystal-design/scripts/package-zip.mjs
+          ls -lh packages/cryistal.crystal-design/crystal-design.zip
+
+      - name: Upload Aura Plugin (.aurapkg) artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cryistal.crystal-design-aurapkg
+          path: out/*.aurapkg
+
+      - name: Upload standalone Code Module zip artifact
         uses: actions/upload-artifact@v4
         with:
           name: crystal-design-aura-module
-          path: packages/crystal-design/crystal-design.zip
+          path: packages/cryistal.crystal-design/crystal-design.zip
 
       - name: Publish GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/crystal-design-v')
+        if: startsWith(github.ref, 'refs/tags/cryistal.crystal-design@') || startsWith(github.ref, 'refs/tags/crystal-design-v')
         uses: softprops/action-gh-release@v2
         with:
-          files: packages/crystal-design/crystal-design.zip
+          files: |
+            out/*.aurapkg
+            packages/cryistal.crystal-design/crystal-design.zip

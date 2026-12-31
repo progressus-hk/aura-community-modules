@@ -107,11 +107,11 @@ export default defineConfig({
     rolldownOptions: { output: { assetFileNames: buildAssetFileNames } },
   },
   build: {
-    outDir: resolve(pkgRoot, "dist"),
+    outDir: resolve(pkgRoot, "modules/crystal-design/dist"),
     emptyOutDir: false,
     cssCodeSplit: false,
     rollupOptions: {
-      input: resolve(pkgRoot, "src/ui/full/crystal-full-entry.tsx"),
+      input: resolve(pkgRoot, "modules/crystal-design/src/ui/full/crystal-full-entry.tsx"),
       external: ["@aura/app-sdk"],
       output: {
         entryFileNames: "ui.js",

@@ -32,7 +32,13 @@ jobs:
       - name: Run unit & integration tests
         run: pnpm test
 
-      - name: Build crystal-design App Host backend & UI shell
+      - name: Build cryistal.crystal-design App Host backend & UI shell
         run: |
           pnpm --filter @aura-community/crystal-design build:backend
           pnpm --filter @aura-community/crystal-design build:ui:shell
+
+      - name: Validate plugin manifests & smoke-pack .aurapkg
+        run: |
+          pnpm validate
+          pnpm pack:all
+          ls -lh out/

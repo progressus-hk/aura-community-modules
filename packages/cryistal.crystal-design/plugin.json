@@ -1,0 +1,37 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "cryistal.crystal-design",
+  "displayName": "Crystal Design",
+  "version": "0.1.0",
+  "description": "Open-source agentic vector and UI design editor (forked from crystal-inc/crystal) adapted to Aura's Native Workbench design system with bidirectional AgHub Context feed integration.",
+  "author": {
+    "name": "Progressus HK Community",
+    "url": "https://github.com/progressus-hk/aura-community-modules"
+  },
+  "homepage": "https://github.com/progressus-hk/aura-community-modules/tree/main/packages/cryistal.crystal-design",
+  "repository": "https://github.com/progressus-hk/aura-community-modules",
+  "license": "AGPL-3.0-only",
+  "keywords": [
+    "design",
+    "vector",
+    "ui",
+    "canvas",
+    "crystal",
+    "aghub",
+    "skia",
+    "wasm"
+  ],
+  "extensions": {
+    "com.progressushk.aura": {
+      "engines": {
+        "aura": ">=0.1.0"
+      },
+      "kind": "plugin",
+      "category": "design",
+      "icon": "pen-tool",
+      "modules": [
+        "./modules/crystal-design"
+      ]
+    }
+  }
+}

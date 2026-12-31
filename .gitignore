@@ -1,7 +1,9 @@
 node_modules/
 dist/
+out/
 .build/
 *.zip
+*.aurapkg
 .DS_Store
 *.log
 coverage/

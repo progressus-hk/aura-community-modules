@@ -14,12 +14,17 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "tests/**/*.ts", "scripts/**/*.mjs"],
+  "include": [
+    "modules/crystal-design/src/**/*.ts",
+    "modules/crystal-design/src/**/*.tsx",
+    "tests/**/*.ts",
+    "scripts/**/*.mjs"
+  ],
   "exclude": [
     "node_modules",
-    "dist",
+    "modules/crystal-design/dist",
     "upstream",
-    "src/ui/full",
+    "modules/crystal-design/src/ui/full",
     "vite.full.config.ts"
   ]
 }

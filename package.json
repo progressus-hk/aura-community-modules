@@ -2,11 +2,14 @@
   "name": "aura-community-modules",
   "private": true,
   "type": "module",
-  "description": "Open-source community Code Modules for Aura Workspace",
+  "description": "Open-source community Aura Plugins & Code Modules for Aura Workspace",
   "scripts": {
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
-    "build:backend": "pnpm -r build:backend"
+    "build:backend": "pnpm -r build:backend",
+    "validate": "node scripts/release-package.mjs --validate-all",
+    "pack:all": "node scripts/release-package.mjs --pack-all",
+    "release": "node scripts/release-package.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.25.0",

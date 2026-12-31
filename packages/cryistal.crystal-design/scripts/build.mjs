@@ -4,23 +4,24 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const moduleRoot = path.join(pkgRoot, "modules/crystal-design");
 const target = process.argv[2] ?? "all";
 
 async function buildBackend() {
   await esbuild.build({
-    entryPoints: [path.join(pkgRoot, "src/backend/index.ts")],
+    entryPoints: [path.join(moduleRoot, "src/backend/index.ts")],
     bundle: true,
     platform: "node",
     format: "cjs",
     target: "node22",
-    outfile: path.join(pkgRoot, "dist/backend.cjs"),
+    outfile: path.join(moduleRoot, "dist/backend.cjs"),
     sourcemap: true,
   });
 }
 
 async function buildUiShell() {
   await esbuild.build({
-    entryPoints: [path.join(pkgRoot, "src/ui/index.tsx")],
+    entryPoints: [path.join(moduleRoot, "src/ui/index.tsx")],
     bundle: true,
     platform: "browser",
     format: "esm",
@@ -34,7 +35,7 @@ async function buildUiShell() {
       "@aura/app-sdk",
       "lucide-react",
     ],
-    outfile: path.join(pkgRoot, "dist/ui.js"),
+    outfile: path.join(moduleRoot, "dist/ui.js"),
     sourcemap: true,
   });
 }

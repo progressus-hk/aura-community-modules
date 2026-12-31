@@ -1,0 +1,190 @@
+name: Release Package to Aura Registry
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "Package to publish"
+        required: true
+        default: cryistal.crystal-design
+        type: choice
+        options:
+          - cryistal.crystal-design
+      environment:
+        description: "Target registry environment"
+        required: true
+        default: staging
+        type: choice
+        options:
+          - staging
+          - production
+      visibility:
+        description: "Package visibility"
+        required: true
+        default: public
+        type: choice
+        options:
+          - public
+          - unlisted
+      changelog:
+        description: "Optional changelog note"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  EMSDK_VERSION: 6.0.1
+
+jobs:
+  plan:
+    name: Resolve release environment
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.plan.outputs.environment }}
+      target_environment: ${{ steps.plan.outputs.target_environment }}
+      visibility: ${{ steps.plan.outputs.visibility }}
+      package: ${{ steps.plan.outputs.package }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const targetEnv = process.env.INPUT_ENV || "staging";
+            const visibility = process.env.INPUT_VISIBILITY || "public";
+            const pkg = process.env.INPUT_PACKAGE || "cryistal.crystal-design";
+            const envMap = { staging: "UAT", production: "PROD" };
+            const ghEnv = envMap[targetEnv];
+            if (!ghEnv) throw new Error(`Unsupported target environment: ${targetEnv}`);
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, `environment=${ghEnv}\n`);
+            fs.appendFileSync(out, `target_environment=${targetEnv}\n`);
+            fs.appendFileSync(out, `visibility=${visibility}\n`);
+            fs.appendFileSync(out, `package=${pkg}\n`);
+          '
+        env:
+          INPUT_PACKAGE: ${{ inputs.package }}
+          INPUT_ENV: ${{ inputs.environment }}
+          INPUT_VISIBILITY: ${{ inputs.visibility }}
+
+  build-backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.1.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile || pnpm install
+      - run: pnpm typecheck && pnpm test
+      - run: pnpm --filter @aura-community/crystal-design build:backend
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-backend
+          path: |
+            packages/cryistal.crystal-design/modules/crystal-design/dist/backend.cjs
+            packages/cryistal.crystal-design/modules/crystal-design/dist/backend.cjs.map
+          retention-days: 1
+
+  build-wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: packages/cryistal.crystal-design/upstream/packages/render-core/dist
+          key: render-core-wasm-${{ runner.os }}-${{ hashFiles('packages/cryistal.crystal-design/upstream/packages/render-core/src/**', 'packages/cryistal.crystal-design/upstream/packages/render-core/vendor/**', 'packages/cryistal.crystal-design/upstream/packages/render-core/Cargo.toml', 'packages/cryistal.crystal-design/upstream/packages/render-core/Cargo.lock', 'packages/cryistal.crystal-design/upstream/packages/render-core/rust-toolchain.toml', 'packages/cryistal.crystal-design/upstream/packages/render-core/scripts/*.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$EMSDK_VERSION" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_VERSION"
+          echo "EMSDK=$RUNNER_TEMP/emsdk" >> "$GITHUB_ENV"
+      - if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: packages/cryistal.crystal-design/upstream/packages/render-core
+        run: |
+          rustup target add wasm32-unknown-emscripten
+          rustup component add rust-src
+          bash scripts/ensure-wasm.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-render-core-wasm
+          path: packages/cryistal.crystal-design/upstream/packages/render-core/dist
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-universal:
+    name: Publish universal (${{ needs.plan.outputs.package }})
+    needs: [plan, build-backend, build-wasm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: ${{ needs.plan.outputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: packages/cryistal.crystal-design/upstream/.node-version
+          registry-url: https://npm.pkg.github.com
+          scope: "@progressus-hk"
+
+      - name: Install pnpm (12.26.0) & @progressus-hk/aura-pkg
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npm install -g pnpm@12.26.0
+          npm install -g @progressus-hk/aura-pkg@^0.2.0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-backend
+          path: packages/cryistal.crystal-design/modules/crystal-design/dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-render-core-wasm
+          path: packages/cryistal.crystal-design/upstream/packages/render-core/dist
+
+      - name: Install Crystal upstream workspace dependencies
+        working-directory: packages/cryistal.crystal-design/upstream
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Build full Crystal Skia/WASM UI bundle
+        run: node packages/cryistal.crystal-design/scripts/build-full.mjs
+
+      - name: Publish universal .aurapkg to Aura Registry
+        env:
+          AURA_REGISTRY_URL: ${{ vars.AURA_REGISTRY_URL }}
+          AURA_REGISTRY_TOKEN: ${{ secrets.AURA_REGISTRY_TOKEN }}
+        run: |
+          args=(--publish "${{ needs.plan.outputs.package }}" --target universal --visibility "${{ needs.plan.outputs.visibility }}")
+          if [ -n "${{ inputs.changelog }}" ]; then
+            args+=(--changelog "${{ inputs.changelog }}")
+          fi
+          node scripts/release-package.mjs "${args[@]}"
+
+      - name: Write job summary
+        run: |
+          echo "### Published \`${{ needs.plan.outputs.package }}\` (\`universal\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Environment: \`${{ needs.plan.outputs.target_environment }}\` (GitHub Environment: \`${{ needs.plan.outputs.environment }}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Visibility: \`${{ needs.plan.outputs.visibility }}\`" >> "$GITHUB_STEP_SUMMARY"

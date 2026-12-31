@@ -1,57 +1,33 @@
 # Aura Community Modules
 
-Open-source community **Code Modules** for [Aura Workspace](https://github.com/progressus-hk/agent-workspace).
-
-Each package under `packages/` is a self-contained Aura Code Module with its own `aura-app.json` manifest, `LICENSE`, build configuration, and tests.
+Open-source community Aura Plugins & Code Modules for **Aura Workspace**, structured to match `progressus-hk/aura-official-modules` (`packages/<publisher>.<slug>/plugin.json` + `modules/<moduleId>/aura-app.json`).
 
 ## Packages
 
-| Package | Module ID | Tier | License | Description |
-| :--- | :--- | :---: | :--- | :--- |
-| [`packages/crystal-design`](./packages/crystal-design) | `crystal-design` | Tier 2 | GNU AGPL-3.0 | Agentic vector & UI design editor forked from [crystal-inc/crystal](https://github.com/crystal-inc/crystal), adapted to Aura's Native Workbench design system with bidirectional **AgHub Context** feed integration. |
+| Package ID | Name | Version | Targets | License | Description |
+|---|---|---|---|---|---|
+| [`cryistal.crystal-design`](./packages/cryistal.crystal-design) | Crystal Design | `0.1.0` | `universal` | `AGPL-3.0-only` | Open-source agentic vector & UI design editor (forked from `crystal-inc/crystal`) adapted to Aura's Native Workbench theme with bidirectional AgHub Context feed integration. |
 
-## Repository Structure
-
-```text
-aura-community-modules/
-├── packages/
-│   └── crystal-design/          # Aura Code Module wrapping crystal-inc/crystal (AGPL-3.0)
-│       ├── aura-app.json        # Declarative Aura Code Module manifest
-│       ├── LICENSE              # Per-package license (GNU AGPL-3.0)
-│       ├── src/
-│       │   ├── shared/          # Contracts, .crystal & AgHub feed types
-│       │   ├── backend/         # Aura App Host (utilityProcess) backend, tools, AgHub bridge
-│       │   └── ui/              # AuraClientHost, Aura theme overrides, AgHub Context Rail
-│       ├── tests/               # Manifest, backend, agent tools & AgHub sync tests
-│       └── upstream/            # Pinned git submodule -> crystal-inc/crystal (optional init)
-├── .github/workflows/           # CI build, test, WASM build, and installable .zip packaging
-├── package.json
-└── pnpm-workspace.yaml
-```
-
-## Licensing Policy
-
-This repository hosts community modules under **per-package licensing**. Each directory in `packages/*` declares its own `LICENSE` file and retains its upstream license obligations:
-
-- `packages/crystal-design` is derived from [crystal-inc/crystal](https://github.com/crystal-inc/crystal) and is licensed under **GNU AGPL-3.0**. Its complete corresponding source code is published here, and it is distributed independently of Aura Workspace as an installable Code Module package.
-
-## Development
+## Local Development
 
 ```bash
-# Install workspace dependencies (fast; does not require initializing large upstream submodules)
 pnpm install
-
-# Run typecheck and unit/integration tests across all community modules
 pnpm typecheck
 pnpm test
-
-# To build the full Crystal WebGL2/Skia WASM renderer + editor bundle:
-git submodule update --init --depth=1 packages/crystal-design/upstream
-pnpm --filter @aura-community/crystal-design build:full
+pnpm --filter @aura-community/crystal-design build:backend
+pnpm --filter @aura-community/crystal-design build:ui:shell
+pnpm validate
+pnpm pack:all
 ```
 
-## Installing a Module in Aura Workspace
+### Full Crystal Skia/WASM Build & Packaging
 
-1. Download the prebuilt `<module-id>.zip` release artifact from GitHub Releases (or build locally into `packages/<module-id>/dist/`).
-2. In Aura Workspace, open **App Store → Import Module** (zip or folder) inside your target Space.
-3. Review and approve the module's declared Tier-2 permissions (`wasm`, `aghub`, `workspace.fs`, `agent.tools`) in Aura's Review-to-Install dialog.
+See [`packages/cryistal.crystal-design/README.md`](./packages/cryistal.crystal-design/README.md) or run the **`Build & Release Crystal WASM Aura Plugin`** workflow in GitHub Actions to produce both:
+- `out/cryistal.crystal-design-0.1.0-universal.aurapkg` (Aura Plugin / App Store package)
+- `packages/cryistal.crystal-design/crystal-design.zip` (standalone Space Code Module archive)
+
+### Publishing to Aura Registry
+
+1. Bump `"version"` in both `packages/cryistal.crystal-design/plugin.json` and `packages/cryistal.crystal-design/modules/crystal-design/aura-app.json`.
+2. Configure `UAT` / `PROD` GitHub Environments with `AURA_REGISTRY_URL` (var) and `AURA_REGISTRY_TOKEN` (secret).
+3. Run **Actions → Release Package to Aura Registry → Run workflow** (or push tag `cryistal.crystal-design@<version>` for a GitHub Release with attached `.aurapkg` + `.zip`).
