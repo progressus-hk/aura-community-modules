@@ -346,8 +346,22 @@ describe("@aura-community/crystal-design", () => {
       path.resolve(__dirname, "../src/ui/full/auraProductComposition.ts"),
       "utf8",
     );
-    const revMatch = /revision:\s*"([^"]+)"/.exec(compositionSrc);
-    expect(revMatch?.[1]).toMatch(/^(0|[1-9][0-9]*)$/);
+    // Implements Crystal's full PasswordAuthApi without unsafe casts and uses offline local-library mode.
+    expect(compositionSrc).not.toContain("as unknown as");
+    expect(compositionSrc).toContain('status: "failed"');
+    expect(compositionSrc).toContain("providerSignIn: () => null");
+    expect(compositionSrc).toContain("listProviders:");
+    expect(compositionSrc).toContain("register:");
+    expect(compositionSrc).toContain("confirm:");
+    expect(compositionSrc).toContain("forgotPassword:");
+    expect(compositionSrc).toContain("resetPassword:");
+    expect(compositionSrc).toContain("resendVerification:");
+
+    const clientHostSrc = readFileSync(
+      path.resolve(__dirname, "../src/ui/full/createAuraCrystalClientHost.ts"),
+      "utf8",
+    );
+    expect(clientHostSrc).toContain("localLibraryIdentity:");
 
     // Static @aura/app-sdk imports prevent missing aura:init handshake on iframe.onload.
     for (const entryRel of [

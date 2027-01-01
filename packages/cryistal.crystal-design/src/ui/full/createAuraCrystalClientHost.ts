@@ -332,6 +332,10 @@ function createAuraLocalLibraryHost(sdk?: AuraSdkLike | null): LocalLibraryHost 
   };
 }
 
+export const AURA_LOCAL_USER_ID = "aura-space-designer";
+export const AURA_DEFAULT_LIBRARY_ID = "aura-space-library";
+const VALID_IDENTITY_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
 export function createAuraCrystalClientHost(
   sdk?: AuraSdkLike | null,
 ): ClientHost {
@@ -339,6 +343,39 @@ export function createAuraCrystalClientHost(
     sdk?.backend?.fetch ? sdk.backend.fetch(input, init) : fetch(input, init);
   return {
     localLibrary: createAuraLocalLibraryHost(sdk),
+    localLibraryIdentity: {
+      async read() {
+        let libraryId = AURA_DEFAULT_LIBRARY_ID;
+        try {
+          const res = await doFetch("/api/library/open", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({}),
+          });
+          if (res.ok) {
+            const json = (await res.json().catch(() => null)) as
+              | { libraryId?: unknown }
+              | null;
+            if (
+              typeof json?.libraryId === "string" &&
+              VALID_IDENTITY_ID_RE.test(json.libraryId)
+            ) {
+              libraryId = json.libraryId;
+            }
+          }
+        } catch {
+          // Fall back to default Space library id.
+        }
+        return Object.freeze({
+          version: 1 as const,
+          accountId: AURA_LOCAL_USER_ID,
+          libraryId,
+          verifiedAt: 0,
+        });
+      },
+      async remember() {},
+      async forget() {},
+    },
     navigation: createHashNavigation(),
     publicApplicationOrigin: () => null,
     files: {

@@ -1,51 +1,54 @@
 /**
- * Local-only, zero-cloud-auth `ProductComposition` for running Crystal's
+ * Offline, zero-cloud-auth `ProductComposition` for running Crystal's
  * full `@repo/product` editor inside an Aura Space iframe.
  *
- * Implements Crystal's exact `BrowserAuthSession` contract so `ProductApp`
- * renders behind the auth boundary immediately with zero network calls.
+ * Uses Crystal's native `local-library` offline runtime path (paired with
+ * `ClientHost.localLibraryIdentity` + `ClientHost.localLibrary` backed by
+ * Aura's durable App Host `/api/library/*` store) so:
+ * - No cloud auth/tour/onboarding/analytics RPCs ever fire against
+ *   `http://localhost:3001/rpc/*` (preventing CSP violations).
+ * - Implements the full `ProductAuthService` (`BrowserAuthSession`,
+ *   `PasswordAuthApi` including `providerSignIn: () => null`, and
+ *   `ProductAccessApi`) without type assertions so Crystal UI hooks such as
+ *   `useAuthActions()` never hit missing methods.
  *
  * Licensed under GNU AGPL-3.0-only.
  */
 
 import { WORKSPACE_SUBPROTOCOLS } from "@repo/api-contracts";
-import type { ProductComposition } from "@repo/product/composition";
+import type {
+  ProductAuthService,
+  ProductComposition,
+} from "@repo/product/composition";
 import { createProductServices } from "@repo/product/createProductServices";
 import { getClientHost } from "@repo/product/platform";
 
-const AURA_LOCAL_USER_ID = "aura-space-designer";
-
-const authenticatedSnapshot = Object.freeze({
-  status: "authenticated" as const,
-  principal: Object.freeze({
-    userId: AURA_LOCAL_USER_ID,
-    sessionId: "aura-local-session",
-    email: "local@aura.space",
-    roles: Object.freeze(["user" as const]),
-  }),
-  expiresAt: Number.MAX_SAFE_INTEGER,
-  refreshAfter: Number.MAX_SAFE_INTEGER,
-  providers: Object.freeze([]),
+const offlineSnapshot = Object.freeze({
+  status: "failed" as const,
+  error: "OFFLINE_AURA_SPACE",
 });
 
-const localAuthorization = Object.freeze({
-  credential: "aura-local",
-  credentials: "include" as const,
-  headers: Object.freeze({ "x-crystal-csrf": "aura-local" }),
+const AUTH_DISABLED_RESULT = Object.freeze({
+  ok: false as const,
+  code: "AUTH_DISABLED_IN_AURA",
 });
 
 export function createAuraProductComposition(): ProductComposition {
-  const localSession = Object.freeze({
-    getSnapshot: () => authenticatedSnapshot,
-    getProviders: () => [],
+  const localSession: ProductAuthService["session"] = Object.freeze({
+    getSnapshot: () => offlineSnapshot,
+    getProviders: () => Object.freeze([]),
     subscribe: () => () => undefined,
     hasVerifiedCookieSession: async () => false,
     bootstrap: async () => undefined,
     refresh: async () => undefined,
     establish: async () => undefined,
     signOut: async () => undefined,
-    getRequestAuthorization: async () => localAuthorization,
-    requireRequestAuthorization: () => localAuthorization,
+    getRequestAuthorization: async () => {
+      throw new Error("Cloud authorization is disabled inside Aura Code Module.");
+    },
+    requireRequestAuthorization: () => {
+      throw new Error("Cloud authorization is disabled inside Aura Code Module.");
+    },
     reauthorize: async () => null,
     requireRealtimeProtocols: async () =>
       [WORKSPACE_SUBPROTOCOLS.cookie.current, "aura-local"] as const,
@@ -53,30 +56,31 @@ export function createAuraProductComposition(): ProductComposition {
     invalidate: () => undefined,
   });
 
-  const localAuth = {
+  const localApi: ProductAuthService["api"] = Object.freeze({
+    register: async () => AUTH_DISABLED_RESULT,
+    confirm: async () => AUTH_DISABLED_RESULT,
+    signIn: async () => AUTH_DISABLED_RESULT,
+    forgotPassword: async () => AUTH_DISABLED_RESULT,
+    resetPassword: async () => AUTH_DISABLED_RESULT,
+    resendVerification: async () => AUTH_DISABLED_RESULT,
+    listProviders: async () =>
+      Object.freeze({ ok: true as const, providers: Object.freeze([]) }),
+    providerSignIn: () => null,
+  });
+
+  const localAccess: NonNullable<ProductAuthService["access"]> = Object.freeze({
+    read: async () => {
+      throw Object.assign(new Error("Offline Aura Space"), {
+        code: "LOCAL_VERIFICATION_UNAVAILABLE",
+      });
+    },
+  });
+
+  const localAuth: ProductAuthService = {
     session: localSession,
-    api: {
-      signIn: async () => {
-        throw new Error("Cloud sign-in is disabled inside Aura Code Module.");
-      },
-      signUp: async () => {
-        throw new Error("Cloud sign-up is disabled inside Aura Code Module.");
-      },
-      signOut: async () => undefined,
-      requestPasswordReset: async () => undefined,
-      confirmPasswordReset: async () => undefined,
-      confirmEmail: async () => undefined,
-      resendConfirmation: async () => undefined,
-    },
-    access: {
-      read: async () => ({
-        schemaVersion: 1 as const,
-        userId: AURA_LOCAL_USER_ID,
-        edition: "free" as const,
-        revision: "1",
-      }),
-    },
-  } as unknown as ProductComposition["auth"];
+    api: localApi,
+    access: localAccess,
+  };
 
   return {
     screens: {},
@@ -87,6 +91,7 @@ export function createAuraProductComposition(): ProductComposition {
         queryClient,
         session: localAuth.session,
         localLibraryHost: getClientHost().localLibrary,
+        localLibraryIdentity: getClientHost().localLibraryIdentity,
       }),
   };
 }
