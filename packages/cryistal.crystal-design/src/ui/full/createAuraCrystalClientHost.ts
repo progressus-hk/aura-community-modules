@@ -23,18 +23,20 @@ import {
   createVersionedKeyedValueStore,
   type WorkspaceJournal,
 } from "@repo/workspace/persistence";
-import { createDetachedRenderCoreHost } from "../../../../../upstream/apps/web/src/host/detached-renderer/createDetachedRenderCoreHost.web";
-import { downloadBlob } from "../../../../../upstream/apps/web/src/host/downloadBlob";
-import { createImagePreparationWorker } from "../../../../../upstream/apps/web/src/host/image-preparation/imagePreparationClient";
-import { loadRenderCore } from "../../../../../upstream/apps/web/src/host/loadRenderCore.web";
+import { createDetachedRenderCoreHost } from "../../../upstream/apps/web/src/host/detached-renderer/createDetachedRenderCoreHost.web";
+import { downloadBlob } from "../../../upstream/apps/web/src/host/downloadBlob";
+import { createImagePreparationWorker } from "../../../upstream/apps/web/src/host/image-preparation/imagePreparationClient";
+import { loadRenderCore } from "../../../upstream/apps/web/src/host/loadRenderCore.web";
 import type { AuraSdkLike } from "../host/aura-client-host";
 
 function uint8ToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.byteLength; i += 1) {
-    binary += String.fromCharCode(bytes[i]!);
+  const CHUNK_SIZE = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.byteLength; i += CHUNK_SIZE) {
+    const slice = bytes.subarray(i, Math.min(i + CHUNK_SIZE, bytes.byteLength));
+    parts.push(String.fromCharCode(...slice));
   }
-  return btoa(binary);
+  return btoa(parts.join(""));
 }
 
 function base64ToUint8(base64: string): Uint8Array {

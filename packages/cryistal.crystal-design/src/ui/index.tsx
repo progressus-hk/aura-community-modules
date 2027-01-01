@@ -1,17 +1,20 @@
 /**
- * Root Aura Code Module UI entrypoint for Crystal Design.
+ * Root Aura Code Module UI entrypoint for Crystal Design (lightweight shell).
  *
- * - Handshakes with Aura's `@aura/app-sdk` over MessageChannel
- * - Applies Aura's light/dark theme tokens onto `aura-theme.css`
- * - Connects live WebSocket sync to the Space App Host `DocumentHub`
- * - Renders the Space `.crystal` design switcher, Crystal canvas surface, and
- *   collapsible AgHub Context Rail
+ * - Statically imports the `@aura/app-sdk` singleton (`aura`) so its
+ *   `window` `"message"` listener is active before `iframe.onload` fires
+ * - Syncs Aura light/dark theme tokens, `composerInset`, commands, and tab params
+ * - Connects authenticated live WebSocket sync (`/api/ws/doc/:designId`) to the
+ *   Space App Host `DocumentHub`
+ * - Renders the Space `.crystal` design switcher, Crystal source & review surface,
+ *   and collapsible AgHub Context Rail
  *
  * Licensed under GNU AGPL-3.0-only.
  */
 
+import { aura } from "@aura/app-sdk";
 import type React from "react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type {
   CrystalDesignDocument,
@@ -23,103 +26,173 @@ import {
   applyAuraThemeToDocument,
   AuraCrystalBackendClient,
   type AuraSdkLike,
+  type AuraToastInputLike,
 } from "./host/aura-client-host";
 
-declare global {
-  interface Window {
-    aura?: AuraSdkLike;
+function stripOneTimeSessionParam(): void {
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("__aura_session")) {
+      url.searchParams.delete("__aura_session");
+      window.history.replaceState(
+        null,
+        "",
+        `${url.pathname}${url.search}${url.hash}`,
+      );
+    }
+  } catch {
+    // Ignore history restrictions in constrained iframe origins.
   }
 }
 
 export function CrystalAuraApp({ sdk }: { sdk?: AuraSdkLike | null }) {
   const client = useMemo(() => new AuraCrystalBackendClient(sdk), [sdk]);
   const [designs, setDesigns] = useState<CrystalDesignSummary[]>([]);
-  const [activeDoc, setActiveDoc] = useState<CrystalDesignDocument | null>(null);
+  const [activeDoc, setActiveDoc] = useState<CrystalDesignDocument | null>(
+    null,
+  );
   const [draftSource, setDraftSource] = useState("");
   const [showContextRail, setShowContextRail] = useState(true);
+  const [composerInset, setComposerInset] = useState(0);
   const [newComment, setNewComment] = useState("");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const activeDocIdRef = useRef<string | null>(null);
+  const designCountRef = useRef(0);
+  activeDocIdRef.current = activeDoc?.id ?? null;
+  designCountRef.current = designs.length;
 
   const notify = useCallback(
-    (message: string) => {
+    (
+      message: string,
+      variant: AuraToastInputLike["variant"] = "default",
+    ) => {
       setStatusMessage(message);
-      void sdk?.ui?.showToast?.(message);
+      const toastFn = sdk?.ui?.showToast ?? sdk?.ui?.toast;
+      void toastFn?.({ title: message, variant }).catch(() => undefined);
     },
     [sdk],
   );
 
   const loadDesign = useCallback(
     async (designId: string) => {
-      const doc = await client.getDesign(designId);
-      setActiveDoc(doc);
-      setDraftSource(doc.crystalSource);
+      try {
+        setErrorMessage(null);
+        const doc = await client.getDesign(designId);
+        setActiveDoc(doc);
+        setDraftSource(doc.crystalSource);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setErrorMessage(msg);
+      }
     },
     [client],
   );
 
   const refreshList = useCallback(async () => {
-    const list = await client.listDesigns();
-    setDesigns(list);
-    if (!activeDoc && list[0]) {
-      await loadDesign(list[0].id);
+    try {
+      setErrorMessage(null);
+      const list = await client.listDesigns();
+      setDesigns(list);
+      if (!activeDocIdRef.current && list[0]) {
+        await loadDesign(list[0].id);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(msg);
     }
-  }, [activeDoc, client, loadDesign]);
+  }, [client, loadDesign]);
 
   useEffect(() => {
     void refreshList();
   }, [refreshList]);
 
-  // Sync Aura theme, command palette actions, and Artifact Panel tab params.
+  const createDesignFlow = useCallback(
+    async (usePrompt: boolean) => {
+      const defaultTitle = `Untitled Design ${designCountRef.current + 1}`;
+      let title = defaultTitle;
+      if (usePrompt && sdk?.ui?.prompt) {
+        const prompted = await sdk.ui
+          .prompt({
+            title: "New Crystal Design",
+            label: "Design title",
+            defaultValue: defaultTitle,
+            required: true,
+            confirmLabel: "Create",
+          })
+          .catch(() => defaultTitle);
+        if (prompted === null) return;
+        title = prompted.trim() || defaultTitle;
+      }
+      try {
+        setErrorMessage(null);
+        const created = await client.createDesign({ title });
+        setActiveDoc(created);
+        setDraftSource(created.crystalSource);
+        notify(`Created "${created.title}".`, "success");
+        await refreshList();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setErrorMessage(msg);
+        notify(msg, "error");
+      }
+    },
+    [client, notify, refreshList, sdk],
+  );
+
+  // Sync Aura theme, composerInset, command palette actions, and Artifact Panel tab params.
   useEffect(() => {
     if (!sdk) return;
-    let disposeTheme: (() => void) | undefined;
-    let disposeCmd: (() => void) | undefined;
-    let disposeParams: (() => void) | undefined;
+    let mounted = true;
 
     void sdk.ready?.().then((init) => {
-      if (init?.theme) {
+      if (!mounted || !init) return;
+      if (init.theme) {
         applyAuraThemeToDocument(init.theme, init.tokens);
       }
-      const requestedDesign = init?.params?.designId;
+      if (typeof init.composerInset === "number" && init.composerInset >= 0) {
+        setComposerInset(init.composerInset);
+      }
+      if (init.viewId === "preview") {
+        setShowContextRail(false);
+      }
+      const requestedDesign = init.params?.designId;
       if (typeof requestedDesign === "string" && requestedDesign.trim()) {
         void loadDesign(requestedDesign.trim());
       }
-    });
+    }).catch(() => undefined);
 
-    disposeTheme = sdk.ui?.onThemeChange?.((theme, tokens) => {
+    const disposeTheme = sdk.ui?.onThemeChange?.((theme, tokens) => {
       applyAuraThemeToDocument(theme, tokens);
     });
 
-    disposeCmd = sdk.ui?.onCommand?.((event) => {
+    const disposeCmd = sdk.ui?.onCommand?.((event) => {
       if (event.commandId === "crystal.newDesign") {
-        void client
-          .createDesign({ title: `Design ${designs.length + 1}` })
-          .then((created) => {
-            setActiveDoc(created);
-            setDraftSource(created.crystalSource);
-            return refreshList();
-          });
+        void createDesignFlow(true);
       }
     });
 
-    disposeParams = sdk.ui?.onParamsChange?.((params) => {
+    const disposeParams = sdk.ui?.onParamsChange?.((params) => {
       if (typeof params.designId === "string" && params.designId.trim()) {
         void loadDesign(params.designId.trim());
       }
     });
 
     return () => {
+      mounted = false;
       disposeTheme?.();
       disposeCmd?.();
       disposeParams?.();
     };
-  }, [client, designs.length, loadDesign, refreshList, sdk]);
+  }, [createDesignFlow, loadDesign, sdk]);
 
   // Subscribe to live WebSocket updates from Aura App Host (agent edits reflect immediately).
+  const activeDesignId = activeDoc?.id ?? null;
   useEffect(() => {
-    if (!activeDoc) return;
-    const conn = client.connectLiveSync(activeDoc.id, (msg) => {
-      if (msg.type === "design_updated" && msg.designId === activeDoc.id) {
+    if (!activeDesignId) return;
+    const conn = client.connectLiveSync(activeDesignId, (msg) => {
+      if (msg.type === "design_updated" && msg.designId === activeDesignId) {
         setActiveDoc((prev) =>
           prev
             ? {
@@ -139,39 +212,59 @@ export function CrystalAuraApp({ sdk }: { sdk?: AuraSdkLike | null }) {
       }
     });
     return () => conn.close();
-  }, [activeDoc?.id, client, notify]);
-
-  const handleCreateDesign = async () => {
-    const created = await client.createDesign({
-      title: `Untitled Design ${designs.length + 1}`,
-    });
-    setActiveDoc(created);
-    setDraftSource(created.crystalSource);
-    await refreshList();
-  };
+  }, [activeDesignId, client, notify]);
 
   const handleSaveSource = async () => {
     if (!activeDoc) return;
-    const updated = await client.saveDesignSource(activeDoc.id, draftSource);
-    setActiveDoc(updated);
-    notify(`Saved ${updated.filePath ?? updated.title} (v${updated.version}).`);
-    await refreshList();
+    try {
+      setErrorMessage(null);
+      const updated = await client.saveDesignSource(activeDoc.id, draftSource);
+      setActiveDoc(updated);
+      notify(
+        `Saved ${updated.filePath ?? updated.title} (v${updated.version}).`,
+        "success",
+      );
+      await refreshList();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(msg);
+      notify(msg, "error");
+    }
   };
 
   const handleAddComment = async () => {
     if (!activeDoc || !newComment.trim()) return;
-    const { design } = await client.createComment(activeDoc.id, {
-      body: newComment.trim(),
-    });
-    setActiveDoc(design);
-    setNewComment("");
+    try {
+      setErrorMessage(null);
+      const { design } = await client.createComment(activeDoc.id, {
+        body: newComment.trim(),
+      });
+      setActiveDoc(design);
+      setNewComment("");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(msg);
+      notify(msg, "error");
+    }
   };
 
-  const handleToggleComment = async (threadId: string, currentlyOpen: boolean) => {
+  const handleToggleComment = async (
+    threadId: string,
+    currentlyOpen: boolean,
+  ) => {
     if (!activeDoc) return;
-    await client.resolveComment(activeDoc.id, threadId, currentlyOpen);
-    await loadDesign(activeDoc.id);
+    try {
+      setErrorMessage(null);
+      await client.resolveComment(activeDoc.id, threadId, currentlyOpen);
+      await loadDesign(activeDoc.id);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(msg);
+      notify(msg, "error");
+    }
   };
+
+  const scrollBottomPad = Math.max(16, composerInset + 16);
 
   const shellStyle: React.CSSProperties = {
     display: "flex",
@@ -224,7 +317,7 @@ export function CrystalAuraApp({ sdk }: { sdk?: AuraSdkLike | null }) {
           )}
           <button
             type="button"
-            onClick={() => void handleCreateDesign()}
+            onClick={() => void createDesignFlow(true)}
             style={{
               height: "28px",
               padding: "0 10px",
@@ -270,6 +363,7 @@ export function CrystalAuraApp({ sdk }: { sdk?: AuraSdkLike | null }) {
             borderRight: "1px solid var(--border)",
             background: "var(--app-shell-bg)",
             padding: "8px",
+            paddingBottom: scrollBottomPad,
             overflowY: "auto",
           }}
         >
@@ -336,10 +430,27 @@ export function CrystalAuraApp({ sdk }: { sdk?: AuraSdkLike | null }) {
             flexDirection: "column",
             minWidth: 0,
             padding: "16px",
+            paddingBottom: scrollBottomPad,
             gap: "12px",
             overflowY: "auto",
           }}
         >
+          {errorMessage && (
+            <div
+              role="alert"
+              style={{
+                padding: "8px 10px",
+                fontSize: "12px",
+                borderRadius: "6px",
+                border: "1px solid var(--aura-warn-border, var(--border))",
+                background: "var(--aura-warn-surface, var(--surface))",
+                color: "var(--aura-warn-text, var(--foreground))",
+              }}
+            >
+              {errorMessage}
+            </div>
+          )}
+
           {!activeDoc ? (
             <div
               style={{
@@ -358,7 +469,7 @@ export function CrystalAuraApp({ sdk }: { sdk?: AuraSdkLike | null }) {
               </p>
               <button
                 type="button"
-                onClick={() => void handleCreateDesign()}
+                onClick={() => void createDesignFlow(true)}
                 style={{
                   height: "32px",
                   padding: "0 14px",
@@ -436,7 +547,9 @@ export function CrystalAuraApp({ sdk }: { sdk?: AuraSdkLike | null }) {
                 >
                   Canvas Review Threads ({activeDoc.comments.length})
                 </div>
-                <div style={{ display: "flex", gap: "8px", marginBottom: "8px" }}>
+                <div
+                  style={{ display: "flex", gap: "8px", marginBottom: "8px" }}
+                >
                   <input
                     type="text"
                     placeholder="Add a design review question (syncs to AgHub open_question)..."
@@ -470,7 +583,13 @@ export function CrystalAuraApp({ sdk }: { sdk?: AuraSdkLike | null }) {
                     Pin Comment
                   </button>
                 </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "6px",
+                  }}
+                >
                   {activeDoc.comments.map((thread) => (
                     <div
                       key={thread.id}
@@ -544,11 +663,12 @@ export function CrystalAuraApp({ sdk }: { sdk?: AuraSdkLike | null }) {
           <AgHubContextRail
             client={client}
             design={activeDoc}
+            composerInset={composerInset}
             onDesignUpdated={(doc) => {
               setActiveDoc(doc);
               setDraftSource(doc.crystalSource);
             }}
-            onToast={notify}
+            onToast={(msg) => notify(msg)}
           />
         )}
       </div>
@@ -556,29 +676,10 @@ export function CrystalAuraApp({ sdk }: { sdk?: AuraSdkLike | null }) {
   );
 }
 
-async function mount() {
-  const rootEl = document.getElementById("root");
-  if (!rootEl) return;
-  let sdk: AuraSdkLike | null = window.aura ?? null;
-  if (!sdk) {
-    try {
-      const mod = (await import("@aura/app-sdk")) as {
-        connectAuraAppSdk?: () => Promise<AuraSdkLike>;
-        createAuraClient?: () => AuraSdkLike;
-      };
-      if (typeof mod.createAuraClient === "function") {
-        sdk = mod.createAuraClient();
-        await sdk.ready?.().catch(() => undefined);
-      } else if (typeof mod.connectAuraAppSdk === "function") {
-        sdk = await mod.connectAuraAppSdk();
-      }
-    } catch {
-      sdk = null;
-    }
-  }
-  createRoot(rootEl).render(<CrystalAuraApp sdk={sdk} />);
-}
-
 if (typeof document !== "undefined") {
-  void mount();
+  stripOneTimeSessionParam();
+  const rootEl = document.getElementById("root");
+  if (rootEl) {
+    createRoot(rootEl).render(<CrystalAuraApp sdk={aura} />);
+  }
 }

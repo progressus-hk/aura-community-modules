@@ -104,6 +104,13 @@ export type AgHubMountSummary = {
   } | null;
 };
 
+export type AgHubResourceSectionSummary = {
+  sectionSlug: string;
+  heading: string;
+  summary?: string;
+  bodyMd: string;
+};
+
 export type AgHubResourceSummary = {
   id: string;
   contextId: string;
@@ -116,11 +123,12 @@ export type AgHubResourceSummary = {
     | "open_question"
     | "reference";
   title: string;
+  revision?: number;
   l0Abstract?: string;
   summary?: string;
   status?: string;
   payload?: Record<string, unknown>;
-  sections?: Array<{ slug: string; title: string; bodyMarkdown: string }>;
+  sections?: AgHubResourceSectionSummary[];
 };
 
 export type ConstraintLintSeverity = "error" | "warning" | "info";

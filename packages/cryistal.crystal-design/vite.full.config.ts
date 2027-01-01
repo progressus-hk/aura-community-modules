@@ -40,6 +40,12 @@ const webRoot = resolve(upstreamRoot, "apps/web");
  * originating from Aura wrapper files under `packages/crystal-design/src/`
  * (outside `upstream/`) so Vite resolves them from `upstream/apps/web/`.
  */
+const AURA_RUNTIME_EXTERNALS = new Set([
+  "@aura/app-sdk",
+  "@aura/charts",
+  "@aura/ui",
+]);
+
 function auraResolveFromWebPlugin(): Plugin {
   const webSyntheticImporter = resolve(webRoot, "src/main.tsx");
   const pkgPrefix = `${pkgRoot}/`;
@@ -48,7 +54,7 @@ function auraResolveFromWebPlugin(): Plugin {
     name: "aura-resolve-from-crystal-web",
     async resolveId(source, importer, options) {
       if (!importer) return null;
-      if (source === "@aura/app-sdk") return null;
+      if (AURA_RUNTIME_EXTERNALS.has(source)) return null;
       if (
         source.startsWith(".") ||
         source.startsWith("/") ||
@@ -111,8 +117,8 @@ export default defineConfig({
     emptyOutDir: false,
     cssCodeSplit: false,
     rollupOptions: {
-      input: resolve(pkgRoot, "modules/crystal-design/src/ui/full/crystal-full-entry.tsx"),
-      external: ["@aura/app-sdk"],
+      input: resolve(pkgRoot, "src/ui/full/crystal-full-entry.tsx"),
+      external: ["@aura/app-sdk", "@aura/charts", "@aura/ui"],
       output: {
         entryFileNames: "ui.js",
         chunkFileNames: "chunks/[name]-[hash].js",

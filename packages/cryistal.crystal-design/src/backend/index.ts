@@ -3,13 +3,14 @@
  *
  * Exposes:
  * - HTTP `/api/*` endpoints for the Crystal iframe (`AuraClientHost`)
- * - WebSocket `/ws/doc/:designId` for live Yjs & `.crystal` synchronization
+ * - WebSocket `/api/ws/doc/:designId` for live Yjs & `.crystal` synchronization
  * - Tier-2 `contributes.agentTools` (`crystal_*`)
  * - Command Palette handlers (`crystal.syncAghub`, `crystal.pullTokensFromAghub`, `crystal.lintConstraints`)
  *
  * Licensed under GNU AGPL-3.0-only.
  */
 
+import path from "node:path";
 import type { DesignToken, SettledDesignDecisionInput } from "../shared/types";
 import { createCrystalAgentTools } from "./agent-tools";
 import { CrystalAghubFeedService } from "./aghub-feed";
@@ -41,6 +42,28 @@ async function readJsonBody(request: Request): Promise<Record<string, unknown>> 
   } catch {
     return {};
   }
+}
+
+function normalizeApiRoute(rawPath: string): string {
+  const withoutQuery = rawPath.split(/[?#]/, 1)[0] ?? "/";
+  const stripped = withoutQuery.replace(/^\/api(?=\/|$)/, "");
+  return stripped.length > 0 ? stripped : "/";
+}
+
+function isSpaceRootMissing(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const record = error as { code?: unknown; status?: unknown; message?: unknown };
+  return (
+    record.code === "space_root_missing" ||
+    record.status === 409 ||
+    (typeof record.message === "string" &&
+      record.message.toLowerCase().includes("no attached folder"))
+  );
+}
+
+function sanitizeExportFilename(raw: unknown): string {
+  const base = path.posix.basename(String(raw ?? "").replace(/\\/g, "/"));
+  return base.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "");
 }
 
 export function activate(ctx: ModuleActivationContext): ModuleActivationExports {
@@ -139,10 +162,10 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
   const fetchHandler: ModuleFetchHandler = async (request) => {
     try {
       const url = new URL(request.url);
-      const pathname = url.pathname;
+      const pathname = normalizeApiRoute(url.pathname);
       const method = request.method.toUpperCase();
 
-      if (method === "GET" && pathname === "/api/health") {
+      if (method === "GET" && pathname === "/health") {
         return jsonResponse({
           ok: true,
           moduleId: ctx.moduleId ?? "crystal-design",
@@ -154,7 +177,7 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
       }
 
       // ---- Durable LocalLibraryHost endpoints for full Crystal WASM editor ----
-      if (method === "POST" && pathname === "/api/library/open") {
+      if (method === "POST" && pathname === "/library/open") {
         const body = await readJsonBody(request);
         const res = await libraryStore.open(
           typeof body.libraryId === "string" ? body.libraryId : undefined,
@@ -162,13 +185,13 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
         return jsonResponse(res);
       }
 
-      const streamLoadMatch = /^\/api\/library\/streams\/([^/]+)$/.exec(pathname);
+      const streamLoadMatch = /^\/library\/streams\/([^/]+)$/.exec(pathname);
       if (streamLoadMatch && method === "GET") {
         const streamId = decodeURIComponent(streamLoadMatch[1]!);
         return jsonResponse(await libraryStore.loadStream(streamId));
       }
 
-      if (method === "POST" && pathname === "/api/library/streams/append") {
+      if (method === "POST" && pathname === "/library/streams/append") {
         const body = await readJsonBody(request);
         const receipt = await libraryStore.appendStream({
           streamId: String(body.streamId ?? ""),
@@ -178,7 +201,7 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
         return jsonResponse(receipt);
       }
 
-      if (method === "POST" && pathname === "/api/library/streams/migration") {
+      if (method === "POST" && pathname === "/library/streams/migration") {
         const body = await readJsonBody(request);
         const receipt = await libraryStore.publishMigration({
           streamId: String(body.streamId ?? ""),
@@ -189,7 +212,7 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
         return jsonResponse(receipt);
       }
 
-      if (method === "POST" && pathname === "/api/library/streams/checkpoint") {
+      if (method === "POST" && pathname === "/library/streams/checkpoint") {
         const body = await readJsonBody(request);
         await libraryStore.checkpointStream({
           streamId: String(body.streamId ?? ""),
@@ -199,14 +222,14 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
         return jsonResponse({ ok: true });
       }
 
-      const receiptMatch = /^\/api\/library\/receipts\/([^/]+)$/.exec(pathname);
+      const receiptMatch = /^\/library\/receipts\/([^/]+)$/.exec(pathname);
       if (receiptMatch && method === "GET") {
         const operationId = decodeURIComponent(receiptMatch[1]!);
         const receipt = await libraryStore.resolveReceipt(operationId);
         return jsonResponse({ receipt });
       }
 
-      if (method === "POST" && pathname === "/api/library/kv/get-many") {
+      if (method === "POST" && pathname === "/library/kv/get-many") {
         const body = await readJsonBody(request);
         const keys = Array.isArray(body.keys)
           ? body.keys.filter((k): k is string => typeof k === "string")
@@ -214,7 +237,7 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
         return jsonResponse({ entries: await libraryStore.getManyKv(keys) });
       }
 
-      if (method === "POST" && pathname === "/api/library/kv/cas") {
+      if (method === "POST" && pathname === "/library/kv/cas") {
         const body = await readJsonBody(request);
         return jsonResponse(
           await libraryStore.compareExchangeKv({
@@ -229,7 +252,7 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
         );
       }
 
-      if (method === "POST" && pathname === "/api/library/reservations/reserve") {
+      if (method === "POST" && pathname === "/library/reservations/reserve") {
         const body = await readJsonBody(request);
         return jsonResponse(
           await libraryStore.reserveWorkspace(
@@ -239,7 +262,7 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
         );
       }
 
-      if (method === "POST" && pathname === "/api/library/reservations/inspect") {
+      if (method === "POST" && pathname === "/library/reservations/inspect") {
         const body = await readJsonBody(request);
         const state = await libraryStore.inspectReservation(
           body.reservation as LibraryReservation,
@@ -249,7 +272,7 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
 
       if (
         method === "POST" &&
-        pathname === "/api/library/reservations/transition"
+        pathname === "/library/reservations/transition"
       ) {
         const body = await readJsonBody(request);
         const action = body.action as
@@ -265,9 +288,9 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
       }
 
       // ---- Binary export persistence via Aura workspace.fs.writeBytes ----
-      if (method === "POST" && pathname === "/api/exports/save") {
+      if (method === "POST" && pathname === "/exports/save") {
         const body = await readJsonBody(request);
-        const filename = String(body.filename ?? "").replace(/[^a-zA-Z0-9._-]/g, "_");
+        const filename = sanitizeExportFilename(body.filename);
         const bytesBase64 =
           typeof body.bytesBase64 === "string" ? body.bytesBase64 : "";
         if (!filename || !bytesBase64) {
@@ -283,19 +306,33 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
           );
         }
         const relPath = `designs/exports/${filename}`;
-        await workspaceFs.writeBytes(relPath, bytesBase64);
-        return jsonResponse({ ok: true, path: relPath });
+        try {
+          await workspaceFs.mkdir("designs/exports");
+          await workspaceFs.writeBytes(relPath, bytesBase64);
+          return jsonResponse({ ok: true, path: relPath });
+        } catch (error) {
+          if (isSpaceRootMissing(error)) {
+            return jsonResponse(
+              {
+                error: "space_root_missing",
+                message: "This Space has no attached folder for binary exports.",
+              },
+              409,
+            );
+          }
+          throw error;
+        }
       }
 
       // ---- AgHub Context Feed & VFS endpoints ----
-      if (method === "GET" && pathname === "/api/aghub/feed") {
+      if (method === "GET" && pathname === "/aghub/feed") {
         const contextId = url.searchParams.get("contextId") ?? undefined;
         const query = url.searchParams.get("q") ?? undefined;
         const feed = await aghubFeed.getContextFeed({ contextId, query });
         return jsonResponse(feed);
       }
 
-      if (method === "GET" && pathname === "/api/aghub/tree") {
+      if (method === "GET" && pathname === "/aghub/tree") {
         if (!aghubApi?.listTree) {
           return jsonResponse({ available: false, nodes: [] });
         }
@@ -306,7 +343,7 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
         });
       }
 
-      if (method === "GET" && pathname === "/api/aghub/overview") {
+      if (method === "GET" && pathname === "/aghub/overview") {
         const uri = url.searchParams.get("uri") ?? "";
         if (!uri) return jsonResponse({ error: "uri is required" }, 400);
         if (!aghubApi?.getOverview) {
@@ -318,7 +355,7 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
         });
       }
 
-      if (method === "GET" && pathname === "/api/aghub/read") {
+      if (method === "GET" && pathname === "/aghub/read") {
         const uri = url.searchParams.get("uri") ?? "";
         if (!uri) return jsonResponse({ error: "uri is required" }, 400);
         const section = url.searchParams.get("section") ?? undefined;
@@ -334,7 +371,7 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
         });
       }
 
-      if (method === "GET" && pathname === "/api/aghub/why") {
+      if (method === "GET" && pathname === "/aghub/why") {
         const uri = url.searchParams.get("uri") ?? "";
         if (!uri) return jsonResponse({ error: "uri is required" }, 400);
         if (!aghubApi?.getWhy) {
@@ -346,7 +383,7 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
         });
       }
 
-      if (method === "GET" && pathname === "/api/aghub/mount-pack") {
+      if (method === "GET" && pathname === "/aghub/mount-pack") {
         if (!aghubApi?.assembleMountPack) {
           return jsonResponse({ available: false, mountPack: null });
         }
@@ -356,12 +393,12 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
         });
       }
 
-      if (method === "GET" && pathname === "/api/designs") {
+      if (method === "GET" && pathname === "/designs") {
         const designs = await hub.listDesigns();
         return jsonResponse({ designs });
       }
 
-      if (method === "POST" && pathname === "/api/designs") {
+      if (method === "POST" && pathname === "/designs") {
         const body = await readJsonBody(request);
         const title =
           typeof body.title === "string" && body.title.trim()
@@ -378,7 +415,7 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
         return jsonResponse({ design: doc }, 201);
       }
 
-      const designMatch = /^\/api\/designs\/([^/]+)$/.exec(pathname);
+      const designMatch = /^\/designs\/([^/]+)$/.exec(pathname);
       if (designMatch) {
         const designId = decodeURIComponent(designMatch[1]!);
         if (method === "GET") {
@@ -404,7 +441,7 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
         }
       }
 
-      const tokensMatch = /^\/api\/designs\/([^/]+)\/tokens$/.exec(pathname);
+      const tokensMatch = /^\/designs\/([^/]+)\/tokens$/.exec(pathname);
       if (tokensMatch && method === "POST") {
         const designId = decodeURIComponent(tokensMatch[1]!);
         const body = await readJsonBody(request);
@@ -415,7 +452,7 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
         return jsonResponse({ design: doc });
       }
 
-      const pullTokensMatch = /^\/api\/designs\/([^/]+)\/pull-tokens$/.exec(
+      const pullTokensMatch = /^\/designs\/([^/]+)\/pull-tokens$/.exec(
         pathname,
       );
       if (pullTokensMatch && method === "POST") {
@@ -428,7 +465,7 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
         return jsonResponse(res);
       }
 
-      const commentsMatch = /^\/api\/designs\/([^/]+)\/comments$/.exec(pathname);
+      const commentsMatch = /^\/designs\/([^/]+)\/comments$/.exec(pathname);
       if (commentsMatch && method === "POST") {
         const designId = decodeURIComponent(commentsMatch[1]!);
         const body = await readJsonBody(request);
@@ -451,7 +488,7 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
       }
 
       const commentActionMatch =
-        /^\/api\/designs\/([^/]+)\/comments\/([^/]+)\/(resolve|reopen|reply)$/.exec(
+        /^\/designs\/([^/]+)\/comments\/([^/]+)\/(resolve|reopen|reply)$/.exec(
           pathname,
         );
       if (commentActionMatch && method === "POST") {
@@ -476,7 +513,7 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
         return jsonResponse({ thread });
       }
 
-      const lintMatch = /^\/api\/designs\/([^/]+)\/lint$/.exec(pathname);
+      const lintMatch = /^\/designs\/([^/]+)\/lint$/.exec(pathname);
       if (lintMatch && method === "GET") {
         const designId = decodeURIComponent(lintMatch[1]!);
         const doc = await hub.getDesign(designId);
@@ -493,7 +530,7 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
         });
       }
 
-      const syncMatch = /^\/api\/designs\/([^/]+)\/sync-aghub$/.exec(pathname);
+      const syncMatch = /^\/designs\/([^/]+)\/sync-aghub$/.exec(pathname);
       if (syncMatch && method === "POST") {
         const designId = decodeURIComponent(syncMatch[1]!);
         const doc = await hub.getDesign(designId);
@@ -537,7 +574,7 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
         return jsonResponse({ ...result, design: updated });
       }
 
-      return jsonResponse({ error: "not_found", path: pathname }, 404);
+      return jsonResponse({ error: "not_found", path: url.pathname }, 404);
     } catch (error) {
       return jsonResponse(
         {
@@ -550,7 +587,8 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
   };
 
   const wsHandler: ModuleWebSocketHandler = (ws, req) => {
-    const match = /^\/ws\/doc\/([^/?#]+)/.exec(req.path);
+    const wsRoute = normalizeApiRoute(req.path);
+    const match = /^\/ws\/doc\/([^/?#]+)/.exec(wsRoute);
     const initialDesignId = match ? decodeURIComponent(match[1]!) : undefined;
     hub.attachWebSocket(ws, initialDesignId);
   };

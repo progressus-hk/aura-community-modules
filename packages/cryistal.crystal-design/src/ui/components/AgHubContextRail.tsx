@@ -26,6 +26,7 @@ export interface AgHubContextRailProps {
   design: CrystalDesignDocument | null;
   onDesignUpdated: (doc: CrystalDesignDocument) => void;
   onToast?: (message: string) => void;
+  composerInset?: number;
 }
 
 const sectionLabelStyle: React.CSSProperties = {
@@ -73,6 +74,7 @@ export function AgHubContextRail({
   design,
   onDesignUpdated,
   onToast,
+  composerInset = 0,
 }: AgHubContextRailProps) {
   const [feed, setFeed] = useState<AgHubContextFeedResponse | null>(null);
   const [selectedContextId, setSelectedContextId] = useState<string>("");
@@ -85,6 +87,9 @@ export function AgHubContextRail({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const designId = design?.id ?? null;
+  const designVersion = design?.version ?? null;
+
   const refresh = useCallback(async () => {
     setError(null);
     try {
@@ -95,9 +100,9 @@ export function AgHubContextRail({
       if (!selectedContextId && nextFeed.activeMount) {
         setSelectedContextId(nextFeed.activeMount.contextId);
       }
-      if (design) {
+      if (designId) {
         const lint = await client.lintDesign(
-          design.id,
+          designId,
           selectedContextId || nextFeed.activeMount?.contextId,
         );
         setFindings(lint.findings);
@@ -106,7 +111,7 @@ export function AgHubContextRail({
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, [client, design, selectedContextId]);
+  }, [client, designId, designVersion, selectedContextId]);
 
   useEffect(() => {
     void refresh();
@@ -231,7 +236,14 @@ export function AgHubContextRail({
         </button>
       </div>
 
-      <div style={{ flex: 1, overflowY: "auto", padding: "12px" }}>
+      <div
+        style={{
+          flex: 1,
+          overflowY: "auto",
+          padding: "12px",
+          paddingBottom: Math.max(16, composerInset + 16),
+        }}
+      >
         {error && (
           <div
             role="alert"

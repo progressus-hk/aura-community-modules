@@ -7,18 +7,18 @@
  *   settled Decisions (`decisions/*` with rejected variations in `alternatives[]`),
  *   Constraints (`constraints/*`), Open Questions (`questions/*` from canvas
  *   comment threads), and lightweight File References (`references/sources/*`).
+ * - Strictly conforms to Aura's `AgHubStore` `ChangesetOperation`,
+ *   `CreateProposalInput`, and `resource-schemas.ts` payloads.
  * - Commits via `aghub.commitChangeset` on `rw` mounts when user-confirmed, and
  *   routes through `aghub.createProposal` on `ro` mounts or agent-inferred runs.
  *
  * Licensed under GNU AGPL-3.0-only.
  */
 
-import {
-  extractHexColors,
-  slugifyAscii,
-} from "../shared/crystal-parser";
+import { extractHexColors, slugifyAscii } from "../shared/crystal-parser";
 import type {
   AgHubMountSummary,
+  AgHubResourceSectionSummary,
   AgHubResourceSummary,
   AgHubSyncPlannedOp,
   AgHubSyncPreview,
@@ -38,8 +38,52 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
+function normalizeSections(
+  rawSections: unknown,
+): AgHubResourceSectionSummary[] | undefined {
+  if (!Array.isArray(rawSections)) return undefined;
+  return rawSections
+    .map((s) => {
+      const sRec = asRecord(s);
+      const sectionSlug =
+        typeof sRec.sectionSlug === "string"
+          ? sRec.sectionSlug
+          : typeof sRec.slug === "string"
+            ? sRec.slug
+            : "";
+      if (!sectionSlug) return null;
+      const heading =
+        typeof sRec.heading === "string"
+          ? sRec.heading
+          : typeof sRec.title === "string"
+            ? sRec.title
+            : sectionSlug;
+      const bodyMd =
+        typeof sRec.bodyMd === "string"
+          ? sRec.bodyMd
+          : typeof sRec.bodyMarkdown === "string"
+            ? sRec.bodyMarkdown
+            : "";
+      const summary =
+        typeof sRec.summary === "string" ? sRec.summary : undefined;
+      return {
+        sectionSlug,
+        heading,
+        ...(summary !== undefined ? { summary } : {}),
+        bodyMd,
+      } satisfies AgHubResourceSectionSummary;
+    })
+    .filter((s): s is AgHubResourceSectionSummary => s !== null);
+}
+
 function normalizeResource(raw: unknown): AgHubResourceSummary | null {
-  const rec = asRecord(raw);
+  const outer = asRecord(raw);
+  // Unwrap `readResource` responses of shape `{ found: true, resource, sections }`
+  const rec =
+    outer.resource && typeof outer.resource === "object"
+      ? asRecord(outer.resource)
+      : outer;
+
   const id = typeof rec.id === "string" ? rec.id : "";
   const contextId = typeof rec.contextId === "string" ? rec.contextId : "";
   const uri = typeof rec.uri === "string" ? rec.uri : "";
@@ -57,19 +101,7 @@ function normalizeResource(raw: unknown): AgHubResourceSummary | null {
   ]);
   if (!validKinds.has(kind)) return null;
 
-  const sectionsRaw = Array.isArray(rec.sections) ? rec.sections : undefined;
-  const sections = sectionsRaw
-    ?.map((s) => {
-      const sRec = asRecord(s);
-      if (typeof sRec.slug !== "string") return null;
-      return {
-        slug: sRec.slug,
-        title: typeof sRec.title === "string" ? sRec.title : sRec.slug,
-        bodyMarkdown:
-          typeof sRec.bodyMarkdown === "string" ? sRec.bodyMarkdown : "",
-      };
-    })
-    .filter((s): s is NonNullable<typeof s> => s !== null);
+  const sections = normalizeSections(outer.sections ?? rec.sections);
 
   return {
     id,
@@ -77,6 +109,7 @@ function normalizeResource(raw: unknown): AgHubResourceSummary | null {
     uri,
     kind: kind as AgHubResourceSummary["kind"],
     title,
+    ...(typeof rec.revision === "number" ? { revision: rec.revision } : {}),
     ...(typeof rec.l0Abstract === "string" ? { l0Abstract: rec.l0Abstract } : {}),
     ...(typeof rec.summary === "string" ? { summary: rec.summary } : {}),
     ...(typeof rec.status === "string" ? { status: rec.status } : {}),
@@ -89,7 +122,7 @@ function normalizeResource(raw: unknown): AgHubResourceSummary | null {
 
 /**
  * Extract structured design tokens from AgHub resources (`subjects/design-system`
- * or `constraints/*` containing JSON token blocks or `token.name: #hex` lines).
+ * or `constraints/*` containing JSON token blocks or Markdown token tables).
  */
 export function extractTokensFromAghubResources(
   resources: readonly AgHubResourceSummary[],
@@ -125,18 +158,27 @@ export function extractTokensFromAghubResources(
       }
     }
 
-    // 2. Markdown token tables or code lines (`| `token.name` | color | `#3d63dd` |`)
+    // 2. Markdown token tables (`| `token.name` | color | `#3d63dd` |`)
     const texts: string[] = [];
     if (res.l0Abstract) texts.push(res.l0Abstract);
     if (res.summary) texts.push(res.summary);
+    if (typeof res.payload?.rule === "string") {
+      texts.push(res.payload.rule);
+    }
+    if (typeof res.payload?.rationale === "string") {
+      texts.push(res.payload.rationale);
+    }
     if (typeof res.payload?.statement === "string") {
       texts.push(res.payload.statement);
+    }
+    if (typeof res.payload?.bodyMd === "string") {
+      texts.push(res.payload.bodyMd);
     }
     if (typeof res.payload?.bodyMarkdown === "string") {
       texts.push(res.payload.bodyMarkdown);
     }
     for (const sec of res.sections ?? []) {
-      texts.push(sec.bodyMarkdown);
+      texts.push(sec.bodyMd);
     }
 
     const combined = texts.join("\n");
@@ -219,16 +261,20 @@ export class CrystalAghubFeedService {
       resources = resources.filter((r) => r.contextId === options.contextId);
     }
 
-    // If VFS `readResource` is available (Aura Milestone 1 upgrade), hydrate
-    // `#tokens` on `subjects/design-system` for deep token inspection.
+    // Hydrate sections on `subjects/design-system` (and `subjects/ui-*`) via VFS
+    // `readResource` when available so Markdown token tables are always discovered.
     if (this.aghub.readResource) {
       for (const res of resources) {
-        if (res.kind === "subject" && res.uri.includes("/subjects/design-system")) {
+        if (
+          res.kind === "subject" &&
+          (res.uri.includes("/subjects/design-system") ||
+            res.uri.includes("/subjects/ui-"))
+        ) {
           const full = await this.aghub
             .readResource({ uri: res.uri })
             .catch(() => null);
           const hydrated = normalizeResource(full);
-          if (hydrated?.sections) {
+          if (hydrated?.sections && hydrated.sections.length > 0) {
             res.sections = hydrated.sections;
           }
         }
@@ -314,11 +360,21 @@ export class CrystalAghubFeedService {
     const rawHexes = extractHexColors(bodyWithoutTokens);
 
     for (const constraint of constraints) {
-      const text = `${constraint.title} ${constraint.l0Abstract ?? ""} ${
+      const text = [
+        constraint.title,
+        constraint.l0Abstract ?? "",
+        typeof constraint.payload?.rule === "string"
+          ? constraint.payload.rule
+          : "",
+        typeof constraint.payload?.rationale === "string"
+          ? constraint.payload.rationale
+          : "",
         typeof constraint.payload?.statement === "string"
           ? constraint.payload.statement
-          : ""
-      }`.toLowerCase();
+          : "",
+      ]
+        .join(" ")
+        .toLowerCase();
 
       if (
         (text.includes("token") ||
@@ -347,7 +403,8 @@ export class CrystalAghubFeedService {
         findings.push({
           id: `lint-drift-${slugifyAscii(item.tokenName, "tok", 24)}`,
           severity: "warning",
-          constraintUri: item.sourceUri ?? "aghub://contexts/primary/subjects/design-system",
+          constraintUri:
+            item.sourceUri ?? "aghub://contexts/primary/subjects/design-system",
           constraintTitle: "Design Token Drift",
           message: `Token "${item.tokenName}" is "${item.designValue}" in Crystal vs "${item.aghubValue}" in AgHub.`,
           target: item.tokenName,
@@ -378,6 +435,7 @@ export class CrystalAghubFeedService {
         op: "create" | "update" | "supersede" | "patch_section";
         targetUri: string;
         targetResourceId?: string | null;
+        baseRevision?: number | null;
         proposedPayload: Record<string, unknown>;
         facts?: Record<string, unknown>[];
       };
@@ -410,8 +468,9 @@ export class CrystalAghubFeedService {
       `ui-${designSlug}`,
       48,
     );
+    const refSlug = `design-${designSlug}`;
     const subjectUri = `aghub://contexts/${contextSlug}/subjects/${subjectSlug}`;
-    const referenceUri = `aghub://contexts/${contextSlug}/references/sources/design-${designSlug}`;
+    const referenceUri = `aghub://contexts/${contextSlug}/references/sources/${refSlug}`;
     const sourceLocator = doc.filePath ?? `crystal-design:${doc.id}`;
     const origin =
       effectiveMode === "changeset" ? "user_confirmed" : "agent_inferred";
@@ -430,6 +489,7 @@ export class CrystalAghubFeedService {
         op: "create" | "update" | "supersede" | "patch_section";
         targetUri: string;
         targetResourceId?: string | null;
+        baseRevision?: number | null;
         proposedPayload: Record<string, unknown>;
         facts?: Record<string, unknown>[];
       };
@@ -440,7 +500,9 @@ export class CrystalAghubFeedService {
     const pageSummaryLines = doc.pages.map(
       (p) =>
         `- **${p.name}** (\`${p.id}\`): ${
-          p.frameNames.length > 0 ? p.frameNames.join(", ") : `${p.nodeCount} layers`
+          p.frameNames.length > 0
+            ? p.frameNames.join(", ")
+            : `${p.nodeCount} layers`
         }`,
     );
     const tokenRows =
@@ -455,85 +517,182 @@ export class CrystalAghubFeedService {
           ].join("\n")
         : "_No design tokens declared yet._";
 
+    const subjectAbstract =
+      `Crystal UI design "${doc.title}" (${doc.pages.length} page(s), ${doc.tokens.length} token(s), file ${sourceLocator}).`.slice(
+        0,
+        256,
+      );
+
+    const uiDesignBodyMd = [
+      `Source: \`${sourceLocator}\` (fingerprint \`${doc.fingerprint}\`, v${doc.version})`,
+      "",
+      ...pageSummaryLines,
+    ].join("\n");
+
     const subjectSections = [
       {
-        slug: "ui-design",
-        title: "UI Design Structure",
-        bodyMarkdown: [
-          `Source: \`${sourceLocator}\` (fingerprint \`${doc.fingerprint}\`, v${doc.version})`,
-          "",
-          ...pageSummaryLines,
-        ].join("\n"),
+        sectionSlug: "ui-design",
+        heading: "UI Design Structure",
+        summary: subjectAbstract.slice(0, 180),
+        bodyMd: uiDesignBodyMd,
+        position: 0,
       },
       {
-        slug: "tokens",
-        title: "Design Tokens",
-        bodyMarkdown: tokenRows,
+        sectionSlug: "tokens",
+        heading: "Design Tokens",
+        summary: `${doc.tokens.length} semantic design token(s)`,
+        bodyMd: tokenRows,
+        position: 1,
       },
     ];
 
-    const existingSubject = existingByUri.get(subjectUri);
-    const subjectAbstract = `Crystal UI design "${doc.title}" (${doc.pages.length} page(s), ${doc.tokens.length} token(s), file ${sourceLocator}).`;
-    const subjectPayload: Record<string, unknown> = {
-      kind: "subject",
-      title: `UI Design: ${doc.title}`,
-      l0Abstract: subjectAbstract,
+    const subjectInnerPayload = {
       codePaths: doc.filePath ? [doc.filePath] : [],
-      sections: subjectSections,
-      tokens: doc.tokens,
-      origin,
-      sourceLocator,
+      aliases: [doc.title, `crystal:${doc.id}`],
     };
 
-    operations.push({
-      planned: {
-        kind: "subject",
-        action: existingSubject ? "patch_section" : "create",
-        uri: subjectUri,
-        title: `UI Design: ${doc.title}`,
-        summary: subjectAbstract,
-      },
-      changesetOp: existingSubject
-        ? {
-            op: "patch_section",
-            targetUri: subjectUri,
-            targetResourceId: existingSubject.id,
-            sectionSlug: "ui-design",
-            bodyMarkdown: subjectSections[0]!.bodyMarkdown,
-            l0Abstract: subjectAbstract,
-            payload: subjectPayload,
-          }
-        : {
-            op: "create",
-            kind: "subject",
-            uri: subjectUri,
+    const subjectFact = {
+      claim: subjectAbstract,
+      origin,
+      sourceType: "doc_file" as const,
+      sourceLocator,
+      occurredAt: doc.updatedAt,
+      sectionSlug: "ui-design",
+    };
+
+    const existingSubject = existingByUri.get(subjectUri);
+    if (!existingSubject) {
+      operations.push({
+        planned: {
+          kind: "subject",
+          action: "create",
+          uri: subjectUri,
+          title: `UI Design: ${doc.title}`,
+          summary: subjectAbstract,
+        },
+        changesetOp: {
+          op: "create",
+          kind: "subject",
+          slug: subjectSlug,
+          origin,
+          provisional: effectiveMode !== "changeset",
+          title: `UI Design: ${doc.title}`,
+          l0Abstract: subjectAbstract,
+          l1Overview: `${uiDesignBodyMd}\n\n## Design Tokens\n\n${tokenRows}`.slice(
+            0,
+            4_000,
+          ),
+          payload: subjectInnerPayload,
+          occurredAt: doc.updatedAt,
+          sections: subjectSections,
+          facts: [subjectFact],
+        },
+        proposalOp: {
+          op: "create",
+          targetUri: subjectUri,
+          targetResourceId: null,
+          baseRevision: null,
+          proposedPayload: {
             title: `UI Design: ${doc.title}`,
             l0Abstract: subjectAbstract,
-            origin,
-            payload: subjectPayload,
+            l1Overview: `${uiDesignBodyMd}\n\n## Design Tokens\n\n${tokenRows}`.slice(
+              0,
+              4_000,
+            ),
+            payload: subjectInnerPayload,
+            occurredAt: doc.updatedAt,
+            sections: subjectSections,
           },
-      proposalOp: {
-        op: existingSubject ? "patch_section" : "create",
-        targetUri: subjectUri,
-        targetResourceId: existingSubject?.id ?? null,
-        proposedPayload: subjectPayload,
-      },
-    });
+          facts: [subjectFact],
+        },
+      });
+    } else {
+      operations.push({
+        planned: {
+          kind: "subject",
+          action: "patch_section",
+          uri: `${subjectUri}#ui-design`,
+          title: `UI Design: ${doc.title} (#ui-design)`,
+          summary: subjectAbstract,
+        },
+        changesetOp: {
+          op: "patch_section",
+          uri: subjectUri,
+          ...(typeof existingSubject.revision === "number"
+            ? { baseRevision: existingSubject.revision }
+            : {}),
+          sectionSlug: "ui-design",
+          heading: "UI Design Structure",
+          summary: subjectAbstract.slice(0, 180),
+          bodyMd: uiDesignBodyMd,
+          l0Abstract: subjectAbstract,
+          clearStale: true,
+          facts: [subjectFact],
+        },
+        proposalOp: {
+          op: "patch_section",
+          targetUri: `${subjectUri}#ui-design`,
+          targetResourceId: existingSubject.id || null,
+          baseRevision: existingSubject.revision ?? null,
+          proposedPayload: {
+            sectionSlug: "ui-design",
+            heading: "UI Design Structure",
+            summary: subjectAbstract.slice(0, 180),
+            bodyMd: uiDesignBodyMd,
+            l0Abstract: subjectAbstract,
+          },
+          facts: [subjectFact],
+        },
+      });
+
+      operations.push({
+        planned: {
+          kind: "subject",
+          action: "patch_section",
+          uri: `${subjectUri}#tokens`,
+          title: `UI Design: ${doc.title} (#tokens)`,
+          summary: `${doc.tokens.length} semantic design token(s)`,
+        },
+        changesetOp: {
+          op: "patch_section",
+          uri: subjectUri,
+          sectionSlug: "tokens",
+          heading: "Design Tokens",
+          summary: `${doc.tokens.length} semantic design token(s)`,
+          bodyMd: tokenRows,
+          clearStale: true,
+        },
+        proposalOp: {
+          op: "patch_section",
+          targetUri: `${subjectUri}#tokens`,
+          targetResourceId: existingSubject.id || null,
+          baseRevision: existingSubject.revision ?? null,
+          proposedPayload: {
+            sectionSlug: "tokens",
+            heading: "Design Tokens",
+            summary: `${doc.tokens.length} semantic design token(s)`,
+            bodyMd: tokenRows,
+          },
+        },
+      });
+    }
 
     // 2. Lightweight File Reference (`references/sources/design-<slug>`)
     const existingRef = existingByUri.get(referenceUri);
-    const refPayload: Record<string, unknown> = {
-      kind: "reference",
-      referenceKind: "sources",
-      provider: "file",
-      title: `${doc.title} (.crystal)`,
-      l0Abstract: `Crystal design source at ${sourceLocator} (v${doc.version}, fp ${doc.fingerprint}).`,
+    const refAbstract =
+      `Crystal design source at ${sourceLocator} (v${doc.version}, fp ${doc.fingerprint}).`.slice(
+        0,
+        256,
+      );
+    const refInnerPayload = {
+      refKind: "sources" as const,
+      provider: "file" as const,
       locator: sourceLocator,
-      fingerprint: doc.fingerprint,
-      pageIds: doc.pages.map((p) => p.id),
-      occurredAt: doc.updatedAt,
-      origin,
+      sourceVersion: `v${doc.version}:${doc.fingerprint}`,
+      outcomeSummary: `${doc.pages.length} page(s): ${doc.pages.map((p) => p.id).join(", ")}`,
+      relatedUris: [subjectUri],
     };
+
     operations.push({
       planned: {
         kind: "reference",
@@ -545,24 +704,43 @@ export class CrystalAghubFeedService {
       changesetOp: existingRef
         ? {
             op: "update",
-            targetUri: referenceUri,
-            targetResourceId: existingRef.id,
-            payload: refPayload,
+            uri: referenceUri,
+            ...(existingRef.id ? { resourceId: existingRef.id } : {}),
+            ...(typeof existingRef.revision === "number"
+              ? { baseRevision: existingRef.revision }
+              : {}),
+            title: `${doc.title} (.crystal)`,
+            l0Abstract: refAbstract,
+            parentUri: subjectUri,
+            origin,
+            payload: refInnerPayload,
+            occurredAt: doc.updatedAt,
           }
         : {
             op: "create",
             kind: "reference",
-            uri: referenceUri,
-            title: `${doc.title} (.crystal)`,
-            l0Abstract: refPayload.l0Abstract,
+            refKind: "sources",
+            slug: refSlug,
+            parentUri: subjectUri,
             origin,
-            payload: refPayload,
+            provisional: effectiveMode !== "changeset",
+            title: `${doc.title} (.crystal)`,
+            l0Abstract: refAbstract,
+            payload: refInnerPayload,
+            occurredAt: doc.updatedAt,
           },
       proposalOp: {
         op: existingRef ? "update" : "create",
         targetUri: referenceUri,
-        targetResourceId: existingRef?.id ?? null,
-        proposedPayload: refPayload,
+        targetResourceId: existingRef?.id || null,
+        baseRevision: existingRef?.revision ?? null,
+        proposedPayload: {
+          title: `${doc.title} (.crystal)`,
+          l0Abstract: refAbstract,
+          parentUri: subjectUri,
+          payload: refInnerPayload,
+          occurredAt: doc.updatedAt,
+        },
       },
     });
 
@@ -575,15 +753,27 @@ export class CrystalAghubFeedService {
       );
       const decisionUri = `aghub://contexts/${contextSlug}/decisions/${decSlug}`;
       const existingDec = existingByUri.get(decisionUri);
-      const decPayload: Record<string, unknown> = {
-        kind: "decision",
-        title: options.settledDecision.title,
-        l0Abstract: options.settledDecision.rationale.slice(0, 220),
+      const decAbstract = options.settledDecision.rationale.slice(0, 240);
+      const decInnerPayload = {
+        decision: options.settledDecision.title,
         rationale: options.settledDecision.rationale,
-        alternatives: options.settledDecision.alternatives ?? [],
+        alternatives: (options.settledDecision.alternatives ?? []).map(
+          (option) => ({
+            option,
+            reasonRejected: "Explored on Crystal canvas; not selected.",
+          }),
+        ),
         consequences: options.settledDecision.consequences ?? [],
-        sourceLocator,
+      };
+      const decFact = {
+        claim: `${options.settledDecision.title}: ${options.settledDecision.rationale}`.slice(
+          0,
+          400,
+        ),
         origin,
+        sourceType: "doc_file" as const,
+        sourceLocator,
+        occurredAt: doc.updatedAt,
       };
       operations.push({
         planned: {
@@ -596,24 +786,45 @@ export class CrystalAghubFeedService {
         changesetOp: existingDec
           ? {
               op: "update",
-              targetUri: decisionUri,
-              targetResourceId: existingDec.id,
-              payload: decPayload,
+              uri: decisionUri,
+              ...(existingDec.id ? { resourceId: existingDec.id } : {}),
+              ...(typeof existingDec.revision === "number"
+                ? { baseRevision: existingDec.revision }
+                : {}),
+              title: options.settledDecision.title,
+              l0Abstract: decAbstract,
+              parentUri: subjectUri,
+              origin,
+              payload: decInnerPayload,
+              occurredAt: doc.updatedAt,
+              facts: [decFact],
             }
           : {
               op: "create",
               kind: "decision",
-              uri: decisionUri,
-              title: options.settledDecision.title,
-              l0Abstract: decPayload.l0Abstract,
+              slug: decSlug,
+              parentUri: subjectUri,
               origin,
-              payload: decPayload,
+              provisional: effectiveMode !== "changeset",
+              title: options.settledDecision.title,
+              l0Abstract: decAbstract,
+              payload: decInnerPayload,
+              occurredAt: doc.updatedAt,
+              facts: [decFact],
             },
         proposalOp: {
           op: existingDec ? "update" : "create",
           targetUri: decisionUri,
-          targetResourceId: existingDec?.id ?? null,
-          proposedPayload: decPayload,
+          targetResourceId: existingDec?.id || null,
+          baseRevision: existingDec?.revision ?? null,
+          proposedPayload: {
+            title: options.settledDecision.title,
+            l0Abstract: decAbstract,
+            parentUri: subjectUri,
+            payload: decInnerPayload,
+            occurredAt: doc.updatedAt,
+          },
+          facts: [decFact],
         },
       });
     }
@@ -638,20 +849,24 @@ export class CrystalAghubFeedService {
             thread.anchor.kind === "node"
               ? `${thread.anchor.pageId}#${thread.anchor.nodeId}`
               : `${thread.anchor.pageId}@(${thread.anchor.x},${thread.anchor.y})`;
-          const qPayload: Record<string, unknown> = {
-            kind: "open_question",
-            title: firstMsg.body.slice(0, 90),
-            l0Abstract: `Canvas review comment on ${anchorLabel}: ${firstMsg.body.slice(0, 180)}`,
-            anchor: thread.anchor,
-            designId: doc.id,
-            threadId: thread.id,
-            sourceLocator: `${sourceLocator}#${anchorLabel}`,
-            origin,
+          const qTitle = firstMsg.body.slice(0, 90);
+          const qAbstract =
+            `Canvas review comment on ${anchorLabel}: ${firstMsg.body.slice(0, 180)}`.slice(
+              0,
+              256,
+            );
+          const qInnerPayload = {
+            question: firstMsg.body,
+            context: `Canvas review comment on ${anchorLabel} in "${doc.title}" (thread ${thread.id}).`,
+            blockingUris: [subjectUri],
+            conflictingResourceIds: [],
           };
           const facts = thread.messages.map((m) => ({
             claim: `${m.author.name}: ${m.body}`,
-            sourceType: "doc_file",
+            origin,
+            sourceType: "doc_file" as const,
             sourceLocator: `${sourceLocator}#${anchorLabel}`,
+            occurredAt: m.createdAt,
           }));
           operations.push({
             threadId: thread.id,
@@ -659,42 +874,65 @@ export class CrystalAghubFeedService {
               kind: "open_question",
               action: existingQ ? "update" : "create",
               uri: questionUri,
-              title: firstMsg.body.slice(0, 90),
+              title: qTitle,
               summary: `Open canvas comment on ${anchorLabel}`,
             },
             changesetOp: existingQ
               ? {
                   op: "update",
-                  targetUri: questionUri,
-                  targetResourceId: existingQ.id,
-                  payload: qPayload,
+                  uri: questionUri,
+                  ...(existingQ.id ? { resourceId: existingQ.id } : {}),
+                  ...(typeof existingQ.revision === "number"
+                    ? { baseRevision: existingQ.revision }
+                    : {}),
+                  title: qTitle,
+                  l0Abstract: qAbstract,
+                  parentUri: subjectUri,
+                  origin,
+                  payload: qInnerPayload,
+                  occurredAt: thread.updatedAt,
                   facts,
                 }
               : {
                   op: "create",
                   kind: "open_question",
-                  uri: questionUri,
-                  title: firstMsg.body.slice(0, 90),
-                  l0Abstract: qPayload.l0Abstract,
+                  slug: qSlug,
+                  parentUri: subjectUri,
                   origin,
-                  payload: qPayload,
+                  provisional: effectiveMode !== "changeset",
+                  title: qTitle,
+                  l0Abstract: qAbstract,
+                  payload: qInnerPayload,
+                  occurredAt: thread.createdAt,
                   facts,
                 },
             proposalOp: {
               op: existingQ ? "update" : "create",
               targetUri: questionUri,
-              targetResourceId: existingQ?.id ?? null,
-              proposedPayload: qPayload,
+              targetResourceId: existingQ?.id || null,
+              baseRevision: existingQ?.revision ?? null,
+              proposedPayload: {
+                title: qTitle,
+                l0Abstract: qAbstract,
+                parentUri: subjectUri,
+                payload: qInnerPayload,
+                occurredAt: thread.updatedAt,
+              },
               facts,
             },
           });
         } else if (thread.status === "resolved" && existingQ) {
-          const resolvePayload: Record<string, unknown> = {
-            kind: "open_question",
-            status: "superseded",
-            resolutionSummary:
-              thread.messages[thread.messages.length - 1]?.body ??
-              "Resolved on Crystal canvas.",
+          const resolutionSummary =
+            thread.messages[thread.messages.length - 1]?.body ??
+            "Resolved on Crystal canvas.";
+          const resolvedTitle = `Resolved: ${existingQ.title}`.slice(0, 120);
+          const resolvedAbstract =
+            `Resolved on Crystal canvas: ${resolutionSummary}`.slice(0, 256);
+          const resolvedPayload = {
+            question: firstMsg.body,
+            context: `Resolved on Crystal canvas: ${resolutionSummary}`,
+            blockingUris: [],
+            conflictingResourceIds: [],
           };
           operations.push({
             threadId: thread.id,
@@ -707,15 +945,30 @@ export class CrystalAghubFeedService {
             },
             changesetOp: {
               op: "supersede",
-              targetUri: questionUri,
-              targetResourceId: existingQ.id,
-              payload: resolvePayload,
+              uri: questionUri,
+              ...(existingQ.id ? { resourceId: existingQ.id } : {}),
+              ...(typeof existingQ.revision === "number"
+                ? { baseRevision: existingQ.revision }
+                : {}),
+              title: resolvedTitle,
+              l0Abstract: resolvedAbstract,
+              parentUri: subjectUri,
+              origin,
+              payload: resolvedPayload,
+              occurredAt: thread.updatedAt,
             },
             proposalOp: {
               op: "supersede",
               targetUri: questionUri,
-              targetResourceId: existingQ.id,
-              proposedPayload: resolvePayload,
+              targetResourceId: existingQ.id || null,
+              baseRevision: existingQ.revision ?? null,
+              proposedPayload: {
+                title: resolvedTitle,
+                l0Abstract: resolvedAbstract,
+                parentUri: subjectUri,
+                payload: resolvedPayload,
+                occurredAt: thread.updatedAt,
+              },
             },
           });
         }
@@ -782,6 +1035,7 @@ export class CrystalAghubFeedService {
           op: item.proposalOp.op,
           targetUri: item.proposalOp.targetUri,
           targetResourceId: item.proposalOp.targetResourceId ?? null,
+          baseRevision: item.proposalOp.baseRevision ?? null,
           proposedPayload: item.proposalOp.proposedPayload,
           ...(item.proposalOp.facts ? { facts: item.proposalOp.facts } : {}),
           governanceReason,
@@ -797,7 +1051,9 @@ export class CrystalAghubFeedService {
     let referenceUri = "";
 
     for (const item of operations) {
-      if (item.planned.kind === "subject") subjectUri = item.planned.uri;
+      if (item.planned.kind === "subject" && !subjectUri) {
+        subjectUri = item.planned.uri.split("#", 1)[0] ?? item.planned.uri;
+      }
       if (item.planned.kind === "reference") referenceUri = item.planned.uri;
       if (item.planned.kind === "decision") decisionUris.push(item.planned.uri);
       if (item.planned.kind === "open_question") {

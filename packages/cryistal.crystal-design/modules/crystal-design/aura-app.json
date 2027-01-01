@@ -14,7 +14,6 @@
     "agent.tools": true,
     "aghub": "rw",
     "workspace.fs": "space-root",
-    "ai.roles": ["chat", "vision", "extraction"],
     "network.hosts": ["https://cdn.jsdelivr.net"]
   },
   "contributes": {

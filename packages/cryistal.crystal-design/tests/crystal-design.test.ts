@@ -2,34 +2,47 @@ import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it, vi } from "vitest";
-import activate from "../modules/crystal-design/src/backend/index";
+import { describe, expect, it } from "vitest";
+import activate from "../src/backend/index";
 import type {
   AghubCapability,
   HostWebSocketConnection,
   ModuleActivationContext,
   StateCapability,
   WorkspaceFsCapability,
-} from "../modules/crystal-design/src/backend/host-types";
-import type { AgHubMountSummary } from "../modules/crystal-design/src/shared/types";
+} from "../src/backend/host-types";
+import type { AgHubMountSummary } from "../src/shared/types";
+import {
+  buildLiveSyncProtocols,
+  buildLiveSyncWebSocketUrl,
+} from "../src/ui/host/aura-client-host";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_MANIFEST_PATH = path.resolve(__dirname, "../plugin.json");
-const MANIFEST_PATH = path.resolve(__dirname, "../modules/crystal-design/aura-app.json");
+const MANIFEST_PATH = path.resolve(
+  __dirname,
+  "../modules/crystal-design/aura-app.json",
+);
 
-function createMemoryState(): StateCapability {
+function createMemoryState(delayMs = 0): StateCapability {
   const store = new Map<string, unknown>();
+  const wait = () =>
+    delayMs > 0 ? new Promise((r) => setTimeout(r, delayMs)) : Promise.resolve();
   return {
     async get<T>(key: string) {
+      await wait();
       return (store.get(key) as T | undefined) ?? null;
     },
     async set(key: string, value: unknown) {
+      await wait();
       store.set(key, structuredClone(value));
     },
     async delete(key: string) {
+      await wait();
       store.delete(key);
     },
     async list() {
+      await wait();
       return [...store.keys()];
     },
   };
@@ -37,6 +50,7 @@ function createMemoryState(): StateCapability {
 
 function createMemoryWorkspaceFs(options?: {
   folderless?: boolean;
+  onMkdir?: (dirPath: string) => void;
 }): WorkspaceFsCapability {
   const files = new Map<string, string>();
   const failIfFolderless = () => {
@@ -90,8 +104,9 @@ function createMemoryWorkspaceFs(options?: {
         modifiedAt: new Date().toISOString(),
       };
     },
-    async mkdir() {
+    async mkdir(dirPath: string) {
       failIfFolderless();
+      options?.onMkdir?.(dirPath);
     },
     async deleteFile(targetPath: string) {
       failIfFolderless();
@@ -111,7 +126,9 @@ class FakeWebSocket extends EventEmitter implements HostWebSocketConnection {
   }
   readonly headers = {};
   send(data: string | Uint8Array | Buffer): void {
-    this.sent.push(typeof data === "string" ? data : Buffer.from(data).toString("utf8"));
+    this.sent.push(
+      typeof data === "string" ? data : Buffer.from(data).toString("utf8"),
+    );
   }
   close(): void {
     this.closed = true;
@@ -119,14 +136,38 @@ class FakeWebSocket extends EventEmitter implements HostWebSocketConnection {
   }
 }
 
+function buildAgHubUri(
+  contextSlug: string,
+  kind: string,
+  slug: string,
+  refKind?: string,
+): string {
+  if (kind === "subject") return `aghub://contexts/${contextSlug}/subjects/${slug}`;
+  if (kind === "decision") return `aghub://contexts/${contextSlug}/decisions/${slug}`;
+  if (kind === "constraint") return `aghub://contexts/${contextSlug}/constraints/${slug}`;
+  if (kind === "open_question") return `aghub://contexts/${contextSlug}/questions/${slug}`;
+  if (kind === "reference") {
+    return `aghub://contexts/${contextSlug}/references/${refKind ?? "sources"}/${slug}`;
+  }
+  return `aghub://contexts/${contextSlug}/${kind}/${slug}`;
+}
+
 function createFakeAghub(mode: "rw" | "ro" = "rw"): {
   api: AghubCapability;
-  changesets: unknown[];
-  proposals: unknown[];
+  changesets: Array<{
+    contextId?: string;
+    reason: string;
+    operations: readonly Record<string, unknown>[];
+  }>;
+  proposals: Array<Record<string, unknown>>;
   resources: Array<Record<string, unknown>>;
 } {
-  const changesets: unknown[] = [];
-  const proposals: unknown[] = [];
+  const changesets: Array<{
+    contextId?: string;
+    reason: string;
+    operations: readonly Record<string, unknown>[];
+  }> = [];
+  const proposals: Array<Record<string, unknown>> = [];
   const resources: Array<Record<string, unknown>> = [
     {
       id: "res-ds-1",
@@ -134,16 +175,11 @@ function createFakeAghub(mode: "rw" | "ro" = "rw"): {
       uri: "aghub://contexts/acme-q3/subjects/design-system",
       kind: "subject",
       title: "Design System",
+      revision: 2,
       l0Abstract: "Brand design tokens and workbench layout conventions.",
       payload: {
-        tokens: [
-          {
-            name: "color.brand-primary",
-            category: "color",
-            value: "#3d63dd",
-            theme: "light",
-          },
-        ],
+        codePaths: ["styles/tokens.css"],
+        aliases: ["Brand Tokens"],
       },
     },
     {
@@ -152,8 +188,14 @@ function createFakeAghub(mode: "rw" | "ro" = "rw"): {
       uri: "aghub://contexts/acme-q3/constraints/one-accent-palette",
       kind: "constraint",
       title: "One Accent Palette Rule",
-      l0Abstract:
-        "All canvas colors must bind to semantic design tokens from the brand palette.",
+      revision: 1,
+      l0Abstract: "Use semantic palette tokens only.",
+      payload: {
+        rule: "All canvas colors must bind to semantic design tokens from the brand palette.",
+        rationale: "Enforces Aura Native Workbench visual discipline.",
+        enforcement: "hard",
+        appliesToPaths: ["designs/"],
+      },
     },
   ];
 
@@ -181,25 +223,70 @@ function createFakeAghub(mode: "rw" | "ro" = "rw"): {
     async listResources() {
       return resources;
     },
+    async readResource(input) {
+      const found = resources.find((r) => r.uri === input.uri);
+      if (!found) return { found: false, uri: input.uri };
+      if (input.uri === "aghub://contexts/acme-q3/subjects/design-system") {
+        return {
+          found: true,
+          uri: input.uri,
+          resource: found,
+          sections: [
+            {
+              sectionSlug: "tokens",
+              heading: "Design Tokens",
+              summary: "Brand palette tokens",
+              bodyMd: [
+                "| Token | Category | Value |",
+                "| :--- | :--- | :--- |",
+                "| `color.brand-primary` | color | `#3d63dd` |",
+              ].join("\n"),
+            },
+          ],
+        };
+      }
+      return { found: true, uri: input.uri, resource: found, sections: [] };
+    },
     async commitChangeset(input) {
       changesets.push(input);
-      // Mirror created open_question resources so subsequent resolve syncs can supersede them.
+      // Validate strict AgHubStore ChangesetOperation invariants and mirror created resources.
       for (const op of input.operations) {
-        if (op.op === "create" && typeof op.uri === "string") {
+        if (op.op === "create") {
+          expect(typeof op.slug).toBe("string");
+          expect(typeof op.kind).toBe("string");
+          expect(typeof op.title).toBe("string");
+          expect(typeof op.l0Abstract).toBe("string");
+          const uri = buildAgHubUri(
+            "acme-q3",
+            String(op.kind),
+            String(op.slug),
+            typeof op.refKind === "string" ? op.refKind : undefined,
+          );
           resources.push({
             id: `res-${resources.length + 1}`,
             contextId: "ctx-1",
-            uri: op.uri,
+            uri,
             kind: op.kind,
             title: op.title,
+            revision: 1,
             payload: op.payload,
           });
+        } else if (op.op === "patch_section") {
+          expect(typeof op.uri).toBe("string");
+          expect(typeof op.sectionSlug).toBe("string");
+          expect(typeof op.bodyMd).toBe("string");
+        } else if (op.op === "update" || op.op === "supersede") {
+          expect(typeof op.uri).toBe("string");
+          if (op.op === "supersede") {
+            expect(typeof op.title).toBe("string");
+            expect(typeof op.l0Abstract).toBe("string");
+          }
         }
       }
       return { ok: true, changesetId: `cs-${changesets.length}` };
     },
     async createProposal(input) {
-      proposals.push(input);
+      proposals.push(input as unknown as Record<string, unknown>);
       return { ok: true, proposalId: `prop-${proposals.length}` };
     },
   };
@@ -208,7 +295,7 @@ function createFakeAghub(mode: "rw" | "ro" = "rw"): {
 }
 
 describe("@aura-community/crystal-design", () => {
-  it("declares valid Aura plugin.json and module aura-app.json manifests with version parity", () => {
+  it("declares valid Aura plugin.json and module aura-app.json manifests with version parity and static SDK imports", () => {
     const plugin = JSON.parse(readFileSync(PLUGIN_MANIFEST_PATH, "utf8")) as {
       name: string;
       version: string;
@@ -246,6 +333,7 @@ describe("@aura-community/crystal-design", () => {
     expect(manifest.permissions.wasm).toBe(true);
     expect(manifest.permissions.aghub).toBe("rw");
     expect(manifest.permissions["workspace.fs"]).toBe("space-root");
+    expect(manifest.permissions["ai.roles"]).toBeUndefined();
     expect(manifest.contributes.views.map((v) => v.surface)).toEqual([
       "space-module",
       "artifact-tab",
@@ -255,17 +343,41 @@ describe("@aura-community/crystal-design", () => {
     }
 
     const compositionSrc = readFileSync(
-      path.resolve(
-        __dirname,
-        "../modules/crystal-design/src/ui/full/auraProductComposition.ts",
-      ),
+      path.resolve(__dirname, "../src/ui/full/auraProductComposition.ts"),
       "utf8",
     );
     const revMatch = /revision:\s*"([^"]+)"/.exec(compositionSrc);
     expect(revMatch?.[1]).toMatch(/^(0|[1-9][0-9]*)$/);
+
+    // Static @aura/app-sdk imports prevent missing aura:init handshake on iframe.onload.
+    for (const entryRel of [
+      "../src/ui/index.tsx",
+      "../src/ui/full/crystal-full-entry.tsx",
+    ]) {
+      const uiSrc = readFileSync(path.resolve(__dirname, entryRel), "utf8");
+      expect(uiSrc).toMatch(/import\s+\{[^}]*\baura\b[^}]*\}\s+from\s+"@aura\/app-sdk"/);
+      expect(uiSrc).not.toContain('import("@aura/app-sdk")');
+    }
   });
 
-  it("persists .crystal files to workspace.fs, broadcasts WebSocket updates, and emits Aura Deliverable Cards", async () => {
+  it("builds Aura-router-compatible /api/ws/doc WebSocket URLs and aura-nonce subprotocols", () => {
+    expect(
+      buildLiveSyncWebSocketUrl(
+        "http:",
+        "abc123def456-crystal-design.localhost:41234",
+        "checkout flow",
+      ),
+    ).toBe(
+      "ws://abc123def456-crystal-design.localhost:41234/api/ws/doc/checkout%20flow",
+    );
+    expect(buildLiveSyncProtocols("nonce_abc")).toEqual([
+      "aura-ws",
+      "aura-nonce.nonce_abc",
+    ]);
+    expect(buildLiveSyncProtocols(undefined)).toEqual(["aura-ws"]);
+  });
+
+  it("persists .crystal files to workspace.fs, broadcasts /api/ws/doc updates, normalizes HTTP routes, and emits Aura Deliverable Cards", async () => {
     const fs = createMemoryWorkspaceFs();
     const state = createMemoryState();
     const { api: aghub } = createFakeAghub("rw");
@@ -277,8 +389,12 @@ describe("@aura-community/crystal-design", () => {
     };
 
     const mod = activate(ctx);
-    const ws = new FakeWebSocket("ws-1", "/ws/doc/checkout");
-    mod.websocket(ws, { path: "/ws/doc/checkout", headers: {} });
+    const ws = new FakeWebSocket("ws-1", "/api/ws/doc/checkout");
+    mod.websocket(ws, { path: "/api/ws/doc/checkout", headers: {} });
+
+    // Both /api/health and /health work via route normalization.
+    expect((await mod.fetch(new Request("http://localhost/api/health"))).status).toBe(200);
+    expect((await mod.fetch(new Request("http://localhost/health"))).status).toBe(200);
 
     const longDataUrl = `data:image/png;base64,${"A".repeat(400)}`;
     const source = `<Crystal title="Checkout"><Page id="p1" name="Checkout Flow"><Frame id="f1" name="Cart Summary" fill="#ff00aa"><Image src="${longDataUrl}" /></Frame></Page></Crystal>`;
@@ -327,9 +443,32 @@ describe("@aura-community/crystal-design", () => {
     await mod.deactivate();
   });
 
-  it("falls back cleanly to aura.state in folderless Spaces", async () => {
-    const fs = createMemoryWorkspaceFs({ folderless: true });
+  it("validates agent tool inputs with Zod and rejects path traversal in outputPath", async () => {
+    const fs = createMemoryWorkspaceFs();
     const state = createMemoryState();
+    const mod = activate({ workspace: { fs }, state });
+
+    await expect(mod.tools.crystal_read_design!({})).rejects.toThrow(
+      /Invalid arguments for crystal_read_design/,
+    );
+    await expect(
+      mod.tools.crystal_export_assets!({
+        designId: "checkout",
+        format: "crystal",
+        outputPath: "../outside.crystal",
+      }),
+    ).rejects.toThrow(/Invalid arguments for crystal_export_assets/);
+    await expect(
+      mod.tools.crystal_manage_tokens!({
+        designId: "checkout",
+        action: "invalid_action",
+      }),
+    ).rejects.toThrow(/Invalid arguments for crystal_manage_tokens/);
+  });
+
+  it("falls back cleanly to aura.state in folderless Spaces and handles concurrent cold hydration", async () => {
+    const fs = createMemoryWorkspaceFs({ folderless: true });
+    const state = createMemoryState(5);
     const mod = activate({ workspace: { fs }, state });
 
     const createResp = await mod.fetch(
@@ -345,14 +484,50 @@ describe("@aura-community/crystal-design", () => {
     };
     expect(created.design.filePath).toBeNull();
 
-    // Re-activate fresh instance against same aura.state (simulating Aura restart)
+    // Folderless binary export returns 409 space_root_missing cleanly.
+    const modWithWriteBytes = activate({
+      workspace: {
+        fs: {
+          ...fs,
+          async writeBytes() {
+            const err = new Error("No attached folder") as Error & {
+              code?: string;
+              status?: number;
+            };
+            err.code = "space_root_missing";
+            err.status = 409;
+            throw err;
+          },
+        },
+      },
+      state,
+    });
+    const export409 = await modWithWriteBytes.fetch(
+      new Request("http://localhost/api/exports/save", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          filename: "preview.png",
+          bytesBase64: Buffer.from([1, 2, 3]).toString("base64"),
+        }),
+      }),
+    );
+    expect(export409.status).toBe(409);
+
+    // Simulate Aura restart with concurrent requests hitting cold hydration at once.
     const mod2 = activate({ workspace: { fs }, state });
-    const listResp = await mod2.fetch(new Request("http://localhost/api/designs"));
-    const listed = (await listResp.json()) as { designs: Array<{ id: string }> };
+    const [respA, respB] = await Promise.all([
+      mod2.fetch(new Request("http://localhost/api/designs")),
+      mod2.fetch(
+        new Request(`http://localhost/api/designs/${encodeURIComponent(created.design.id)}`),
+      ),
+    ]);
+    const listed = (await respA.json()) as { designs: Array<{ id: string }> };
     expect(listed.designs.map((d) => d.id)).toContain(created.design.id);
+    expect(respB.status).toBe(200);
   });
 
-  it("supports bidirectional AgHub Context feed: pull tokens, lint constraints, commit rw changeset, and supersede resolved comment questions", async () => {
+  it("supports bidirectional AgHub Context feed with Aura AgHubStore-compliant schemas: pull tokens via VFS, lint constraints, commit rw changeset, and supersede resolved comment questions", async () => {
     const fs = createMemoryWorkspaceFs();
     const state = createMemoryState();
     const fakeAghub = createFakeAghub("rw");
@@ -365,14 +540,14 @@ describe("@aura-community/crystal-design", () => {
       crystalSource: `<Crystal title="Onboarding"><Page id="p1" name="Welcome"><Frame id="f1" name="Hero" fill="#ff0099" /></Page></Crystal>`,
     });
 
-    // Pull brand tokens from AgHub subjects/design-system
+    // Pull brand tokens from AgHub subjects/design-system (hydrated via readResource sections)
     const pullRes = (await mod.commands["crystal.pullTokensFromAghub"]!({
       designId: "onboarding",
     })) as { imported: number; tokens: Array<{ name: string; value: string }> };
     expect(pullRes.imported).toBe(1);
     expect(pullRes.tokens[0]?.name).toBe("color.brand-primary");
 
-    // Lint catches the unbound raw hex `#ff0099` against AgHub's One Accent constraint
+    // Lint catches the unbound raw hex `#ff0099` against AgHub's One Accent constraint (`payload.rule`)
     const lintResp = await mod.fetch(
       new Request("http://localhost/api/designs/onboarding/lint"),
     );
@@ -429,7 +604,37 @@ describe("@aura-community/crystal-design", () => {
     expect(syncData.sync.questionUris).toHaveLength(1);
     expect(fakeAghub.changesets).toHaveLength(1);
 
-    // Resolve the comment thread and re-sync -> should supersede the AgHub open_question
+    // Verify exact Aura AgHubStore resource payload schemas
+    const firstCsOps = fakeAghub.changesets[0]!.operations;
+    const subjectOp = firstCsOps.find((o) => o.kind === "subject")!;
+    expect(subjectOp.slug).toBe("ui-onboarding");
+    expect(Array.isArray(subjectOp.sections)).toBe(true);
+    const sections = subjectOp.sections as Array<Record<string, unknown>>;
+    expect(sections.map((s) => s.sectionSlug)).toEqual(["ui-design", "tokens"]);
+    expect(typeof sections[0]?.bodyMd).toBe("string");
+
+    const refOp = firstCsOps.find((o) => o.kind === "reference")!;
+    expect(refOp.refKind).toBe("sources");
+    expect((refOp.payload as Record<string, unknown>).refKind).toBe("sources");
+    expect((refOp.payload as Record<string, unknown>).provider).toBe("file");
+
+    const decOp = firstCsOps.find((o) => o.kind === "decision")!;
+    const decPayload = decOp.payload as {
+      decision: string;
+      alternatives: Array<{ option: string; reasonRejected: string }>;
+    };
+    expect(decPayload.decision).toBe("Single-column welcome card");
+    expect(decPayload.alternatives[0]).toMatchObject({
+      option: "Two-column split hero",
+      reasonRejected: expect.any(String),
+    });
+
+    const qOp = firstCsOps.find((o) => o.kind === "open_question")!;
+    expect((qOp.payload as Record<string, unknown>).question).toContain("SSO");
+    const qFacts = qOp.facts as Array<Record<string, unknown>>;
+    expect(qFacts[0]?.origin).toBe("user_confirmed");
+
+    // Resolve the comment thread and re-sync -> should patch both subject sections + supersede open_question
     await mod.tools.crystal_manage_comments!({
       designId: "onboarding",
       action: "resolve",
@@ -443,16 +648,21 @@ describe("@aura-community/crystal-design", () => {
       }),
     );
     const resyncData = (await resyncResp.json()) as {
-      plannedOperations: Array<{ action: string; kind: string }>;
+      plannedOperations: Array<{ action: string; kind: string; uri: string }>;
     };
     expect(
       resyncData.plannedOperations.some(
         (op) => op.kind === "open_question" && op.action === "supersede",
       ),
     ).toBe(true);
+    expect(
+      resyncData.plannedOperations.filter(
+        (op) => op.kind === "subject" && op.action === "patch_section",
+      ),
+    ).toHaveLength(2);
   });
 
-  it("enforces ADR 0029 governance: routes ro mount syncs through createProposal", async () => {
+  it("enforces ADR 0029 governance: routes ro mount syncs through createProposal with nested proposedPayload", async () => {
     const fs = createMemoryWorkspaceFs();
     const state = createMemoryState();
     const fakeAghub = createFakeAghub("ro");
@@ -473,20 +683,33 @@ describe("@aura-community/crystal-design", () => {
     expect(syncRes.proposalsCreated).toBeGreaterThanOrEqual(2);
     expect(fakeAghub.changesets).toHaveLength(0);
     expect(fakeAghub.proposals).toHaveLength(syncRes.proposalsCreated);
-    expect(
-      (fakeAghub.proposals[0] as { governanceReason?: string }).governanceReason,
-    ).toBe("ro_mount_suggestion");
+    expect(fakeAghub.proposals[0]?.governanceReason).toBe(
+      "ro_mount_suggestion",
+    );
+    const firstProposed = fakeAghub.proposals[0]?.proposedPayload as Record<
+      string,
+      unknown
+    >;
+    expect(typeof firstProposed.title).toBe("string");
+    expect(typeof firstProposed.l0Abstract).toBe("string");
+    expect(firstProposed.payload).toBeTruthy();
   });
 
-  it("persists Crystal LocalLibrary journals, CAS KV, reservations, binary exports, and AgHub VFS read routes", async () => {
+  it("persists Crystal LocalLibrary journals, CAS KV, reservations, binary exports (with mkdir + filename sanitization), and AgHub VFS read routes", async () => {
     const writtenBinaries = new Map<string, string>();
+    const createdDirs: string[] = [];
     const fs: WorkspaceFsCapability = {
-      ...createMemoryWorkspaceFs(),
-      async writeBytes(relPath: string, bytesBase64: string) {
-        writtenBinaries.set(relPath, bytesBase64);
+      ...createMemoryWorkspaceFs({ onMkdir: (dir) => createdDirs.push(dir) }),
+      async writeBytes(relPath: string, bytes: Uint8Array | Buffer | string) {
+        writtenBinaries.set(
+          relPath,
+          typeof bytes === "string"
+            ? bytes
+            : Buffer.from(bytes).toString("base64"),
+        );
       },
     };
-    const state = createMemoryState();
+    const state = createMemoryState(2);
     const baseAghub = createFakeAghub("rw");
     const enhancedAghub: AghubCapability = {
       ...baseAghub.api,
@@ -497,7 +720,11 @@ describe("@aura-community/crystal-design", () => {
         return { uri: input.uri, summary: "L1 overview" };
       },
       async readResource(input) {
-        return { uri: input.uri, section: input.section ?? null, body: "L2 body" };
+        return {
+          uri: input.uri,
+          section: input.section ?? null,
+          body: "L2 body",
+        };
       },
       async getWhy(input) {
         return { uri: input.uri, facts: ["Evidence A"] };
@@ -516,24 +743,31 @@ describe("@aura-community/crystal-design", () => {
     expect(health.hasWriteBytes).toBe(true);
     expect(health.hasAghubVfs).toBe(true);
 
-    // 2. LocalLibrary journal append -> restart -> reload durability
-    await mod.fetch(
-      new Request("http://localhost/api/library/open", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ libraryId: "lib-space-1" }),
-      }),
-    );
-    const reserve = (await (
-      await mod.fetch(
+    // 2. LocalLibrary concurrent open + reserve + append -> restart -> reload durability
+    const [openResp, reserveResp] = await Promise.all([
+      mod.fetch(
+        new Request("http://localhost/api/library/open", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ libraryId: "lib-space-1" }),
+        }),
+      ),
+      mod.fetch(
         new Request("http://localhost/api/library/reservations/reserve", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ workspaceId: "ws-1", attemptId: "att-1" }),
         }),
-      )
-    ).json()) as { token: string; libraryId: string; workspaceId: string; attemptId: string };
-    expect(reserve.libraryId).toBe("lib-space-1");
+      ),
+    ]);
+    expect(openResp.status).toBe(200);
+    const reserve = (await reserveResp.json()) as {
+      token: string;
+      libraryId: string;
+      workspaceId: string;
+      attemptId: string;
+    };
+    expect(reserve.workspaceId).toBe("ws-1");
 
     const appendRes = (await (
       await mod.fetch(
@@ -567,7 +801,11 @@ describe("@aura-community/crystal-design", () => {
     expect(casRes.applied).toBe(true);
 
     // Simulate Aura restart against same aura.state
-    const modAfterRestart = activate({ workspace: { fs }, state, aghub: enhancedAghub });
+    const modAfterRestart = activate({
+      workspace: { fs },
+      state,
+      aghub: enhancedAghub,
+    });
     const loadedStream = (await (
       await modAfterRestart.fetch(
         new Request("http://localhost/api/library/streams/ws-1"),
@@ -577,16 +815,20 @@ describe("@aura-community/crystal-design", () => {
       Buffer.from("yjs-delta-1").toString("base64"),
     ]);
 
-    // 3. Binary export save via workspace.fs.writeBytes
+    // 3. Binary export save creates designs/exports and sanitizes traversal paths
     const pngBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
     const exportResp = await modAfterRestart.fetch(
       new Request("http://localhost/api/exports/save", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ filename: "hero.png", bytesBase64: pngBase64 }),
+        body: JSON.stringify({
+          filename: "../../hero.png",
+          bytesBase64: pngBase64,
+        }),
       }),
     );
     expect(exportResp.status).toBe(200);
+    expect(createdDirs).toContain("designs/exports");
     expect(writtenBinaries.get("designs/exports/hero.png")).toBe(pngBase64);
 
     // 4. AgHub VFS read endpoints
@@ -603,6 +845,9 @@ describe("@aura-community/crystal-design", () => {
         ),
       )
     ).json()) as { resource: { section: string; body: string } };
-    expect(readData.resource).toMatchObject({ section: "tokens", body: "L2 body" });
+    expect(readData.resource).toMatchObject({
+      section: "tokens",
+      body: "L2 body",
+    });
   });
 });

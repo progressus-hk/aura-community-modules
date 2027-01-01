@@ -6,7 +6,7 @@
 
 - **Iframe UI (`src/ui/`)** — Served by Aura's `CodeModuleRouter` at `http://<spaceHash>-crystal-design.localhost:<routerPort>/` with `wasm: true` (`'wasm-unsafe-eval'`, `worker-src 'self' blob:`, `COOP: same-origin`, `COEP: credentialless`, `CORP: same-origin`).
   - Applies [`aura-theme.css`](../src/ui/aura-theme.css) after Crystal's Tailwind v4 styles to adopt Aura's Native Workbench design language.
-  - Bridges `@aura/app-sdk` theme/command/param events and opens a live WebSocket (`/ws/doc/:designId`) to Aura's per-Space App Host.
+  - Bridges `@aura/app-sdk` theme/command/param events and opens an authenticated live WebSocket (`/api/ws/doc/:designId`) to Aura's per-Space App Host.
   - Embeds the collapsible [`AgHubContextRail`](../src/ui/components/AgHubContextRail.tsx) for inbound context inspection, token sync, constraint linting, and governed outbound AgHub sync.
 - **Space App Host Backend (`src/backend/`)** — Runs in Aura's isolated per-Space `utilityProcess` (`dist/backend.cjs`):
   - [`CrystalDocumentHub`](../src/backend/document-hub.ts): Dual-authority `.crystal` persistence (`designs/<id>.crystal` via `workspace.fs` in folder-backed Spaces; durable `aura.state` fallback in folderless Spaces) + live WebSocket broadcast.

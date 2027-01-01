@@ -93,7 +93,7 @@ export class CrystalDocumentHub {
   private readonly docs = new Map<string, CrystalDesignDocument>();
   private readonly subscribers = new Map<string, Set<HostWebSocketConnection>>();
   private readonly memoryState = new Map<string, unknown>();
-  private hydrated = false;
+  private hydratePromise: Promise<void> | null = null;
 
   constructor(
     private readonly workspaceFs?: WorkspaceFsCapability,
@@ -116,20 +116,24 @@ export class CrystalDocumentHub {
   }
 
   private async ensureHydrated(): Promise<void> {
-    if (this.hydrated) return;
-    this.hydrated = true;
-
-    const index = (await this.stateGet<string[]>(STATE_INDEX_KEY)) ?? [];
-    for (const id of index) {
-      const saved = await this.stateGet<CrystalDesignDocument>(
-        `${STATE_DOC_PREFIX}${id}`,
-      );
-      if (saved && typeof saved.id === "string") {
-        this.docs.set(saved.id, saved);
-      }
+    if (!this.hydratePromise) {
+      this.hydratePromise = (async () => {
+        const index = (await this.stateGet<string[]>(STATE_INDEX_KEY)) ?? [];
+        for (const id of index) {
+          const saved = await this.stateGet<CrystalDesignDocument>(
+            `${STATE_DOC_PREFIX}${id}`,
+          );
+          if (saved && typeof saved.id === "string") {
+            this.docs.set(saved.id, saved);
+          }
+        }
+        await this.discoverWorkspaceCrystalFiles();
+      })().catch((err) => {
+        this.hydratePromise = null;
+        throw err;
+      });
     }
-
-    await this.discoverWorkspaceCrystalFiles();
+    await this.hydratePromise;
   }
 
   /**

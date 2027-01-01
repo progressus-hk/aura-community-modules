@@ -53,6 +53,8 @@ type PersistedLibraryState = {
 
 export class CrystalLocalLibraryStore {
   private data: PersistedLibraryState | null = null;
+  private loadPromise: Promise<PersistedLibraryState> | null = null;
+  private persistChain: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly state?: StateCapability,
@@ -61,30 +63,45 @@ export class CrystalLocalLibraryStore {
 
   private async ensureLoaded(): Promise<PersistedLibraryState> {
     if (this.data) return this.data;
-    const saved = this.state
-      ? await this.state.get<PersistedLibraryState>(LIBRARY_STATE_KEY)
-      : null;
-    if (saved && typeof saved.libraryId === "string") {
-      this.data = saved;
-      return saved;
+    if (!this.loadPromise) {
+      this.loadPromise = (async () => {
+        const saved = this.state
+          ? await this.state.get<PersistedLibraryState>(LIBRARY_STATE_KEY)
+          : null;
+        if (saved && typeof saved.libraryId === "string") {
+          this.data = saved;
+          return saved;
+        }
+        const initial: PersistedLibraryState = {
+          libraryId: this.defaultLibraryId,
+          sequence: 0,
+          streams: {
+            catalog: { checkpointBase64: null, updatesBase64: [] },
+          },
+          receipts: {},
+          kv: {},
+          reservations: {},
+        };
+        this.data = initial;
+        await this.persist();
+        return initial;
+      })().catch((err) => {
+        this.loadPromise = null;
+        throw err;
+      });
     }
-    this.data = {
-      libraryId: this.defaultLibraryId,
-      sequence: 0,
-      streams: {
-        catalog: { checkpointBase64: null, updatesBase64: [] },
-      },
-      receipts: {},
-      kv: {},
-      reservations: {},
-    };
-    await this.persist();
-    return this.data;
+    return this.loadPromise;
   }
 
   private async persist(): Promise<void> {
     if (!this.state || !this.data) return;
-    await this.state.set(LIBRARY_STATE_KEY, this.data);
+    const snapshot = structuredClone(this.data);
+    const state = this.state;
+    const next = this.persistChain.then(() =>
+      state.set(LIBRARY_STATE_KEY, snapshot),
+    );
+    this.persistChain = next.catch(() => {});
+    await next;
   }
 
   async open(libraryId?: string): Promise<{ libraryId: string }> {

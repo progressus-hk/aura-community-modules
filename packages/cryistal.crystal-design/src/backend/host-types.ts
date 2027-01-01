@@ -23,7 +23,7 @@ export interface WorkspaceFsCapability {
   readFile(relPath: string): Promise<string>;
   readBytes(relPath: string): Promise<Buffer>;
   writeFile(relPath: string, content: string): Promise<void>;
-  writeBytes?(relPath: string, bytesBase64: string): Promise<void>;
+  writeBytes?(relPath: string, bytes: Uint8Array | Buffer | string): Promise<void>;
   listDir(
     dir?: string,
   ): Promise<Array<{ name: string; path: string; kind: string }>>;
@@ -104,6 +104,10 @@ export interface AghubCapability {
   }): Promise<unknown>;
   getWhy?(input: { uri: string }): Promise<unknown>;
   assembleMountPack?(input?: {
+    maxItems?: number;
+    maxChars?: number;
+    profileLimit?: number;
+    timelineLimit?: number;
     maxTokens?: number;
     maxSubjects?: number;
   }): Promise<unknown>;

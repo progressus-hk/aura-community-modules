@@ -15,8 +15,8 @@
     "types": ["node"]
   },
   "include": [
-    "modules/crystal-design/src/**/*.ts",
-    "modules/crystal-design/src/**/*.tsx",
+    "src/**/*.ts",
+    "src/**/*.tsx",
     "tests/**/*.ts",
     "scripts/**/*.mjs"
   ],
@@ -24,7 +24,7 @@
     "node_modules",
     "modules/crystal-design/dist",
     "upstream",
-    "modules/crystal-design/src/ui/full",
+    "src/ui/full",
     "vite.full.config.ts"
   ]
 }

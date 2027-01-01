@@ -1,6 +1,6 @@
 /**
  * AuraClientHost — bridges Crystal's frontend runtime to Aura's Code Module
- * sandbox (`@aura/app-sdk` MessageChannel + `/api/*` + binary WebSocket).
+ * sandbox (`@aura/app-sdk` MessageChannel + `/api/*` + authenticated WebSocket).
  *
  * When built in full mode (`pnpm build:full` with `upstream/` initialized),
  * this adapter feeds Crystal's `ClientHost` (`localLibrary`, `files`,
@@ -26,15 +26,57 @@ import type {
   WsServerMessage,
 } from "../../shared/types";
 
+export interface AuraInitPayloadLike {
+  type?: "aura:init";
+  moduleId?: string;
+  spaceId?: string;
+  viewId?: string;
+  sessionNonce?: string;
+  theme?: "light" | "dark";
+  composerInset?: number;
+  tokens?: Record<string, string>;
+  params?: Record<string, unknown>;
+}
+
+export interface AuraToastInputLike {
+  title: string;
+  description?: string;
+  variant?: "default" | "success" | "warning" | "error";
+}
+
+export interface AuraPromptInputLike {
+  title: string;
+  description?: string;
+  label?: string;
+  defaultValue?: string;
+  placeholder?: string;
+  required?: boolean;
+  confirmLabel?: string;
+  cancelLabel?: string;
+}
+
 export interface AuraSdkLike {
-  ready?: () => Promise<{
-    theme?: "light" | "dark";
-    tokens?: Record<string, string>;
-    params?: Record<string, unknown>;
-  }>;
+  ready?: () => Promise<AuraInitPayloadLike>;
+  getInit?: () => AuraInitPayloadLike | null;
+  dispose?: () => void;
   ui?: {
-    toast?: (input: string | { title: string; variant?: string }) => Promise<void>;
-    showToast?: (input: string | { title: string; variant?: string }) => Promise<void>;
+    getTheme?: () => Promise<"light" | "dark">;
+    toast?: (input: string | AuraToastInputLike) => Promise<void>;
+    showToast?: (input: string | AuraToastInputLike) => Promise<void>;
+    prompt?: (input: string | AuraPromptInputLike) => Promise<string | null>;
+    confirm?: (
+      input:
+        | string
+        | {
+            title: string;
+            description?: string;
+            tone?: "default" | "danger";
+            confirmLabel?: string;
+          },
+    ) => Promise<boolean>;
+    hideTopBar?: () => Promise<void>;
+    showTopBar?: () => Promise<void>;
+    setTopBarVisible?: (visible: boolean) => Promise<void>;
     onThemeChange?: (
       listener: (theme: "light" | "dark", tokens?: Record<string, string>) => void,
     ) => () => void;
@@ -47,6 +89,10 @@ export interface AuraSdkLike {
   };
   backend?: {
     fetch: (path: string, init?: RequestInit) => Promise<Response>;
+    rpc?: <TResult = unknown, TParams = unknown>(
+      method: string,
+      params?: TParams,
+    ) => Promise<TResult>;
   };
 }
 
@@ -57,6 +103,29 @@ export interface AgHubContextFeedResponse {
   resources: AgHubResourceSummary[];
   tokens: Array<DesignToken & { sourceUri: string }>;
   vfsEnhanced: boolean;
+}
+
+/**
+ * Aura's `CodeModuleRouter` only upgrades WebSocket requests under `/api/*`.
+ */
+export function buildLiveSyncWebSocketUrl(
+  protocol: string,
+  host: string,
+  designId: string,
+): string {
+  const wsProto = protocol === "https:" ? "wss:" : "ws:";
+  return `${wsProto}//${host}/api/ws/doc/${encodeURIComponent(designId)}`;
+}
+
+/**
+ * Authenticate cross-origin iframe WebSockets via `Sec-WebSocket-Protocol`
+ * (`aura-nonce.<sessionNonce>`) as supported by Aura's `CodeModuleRouter`.
+ */
+export function buildLiveSyncProtocols(sessionNonce?: string | null): string[] {
+  if (sessionNonce && sessionNonce.trim().length > 0) {
+    return ["aura-ws", `aura-nonce.${sessionNonce.trim()}`];
+  }
+  return ["aura-ws"];
 }
 
 export class AuraCrystalBackendClient {
@@ -233,8 +302,9 @@ export class AuraCrystalBackendClient {
   }
 
   /**
-   * Open a live WebSocket subscription to the Space App Host `DocumentHub`
-   * so agent edits (`crystal_patch_design`) reflect immediately on the canvas.
+   * Open an authenticated live WebSocket subscription (`/api/ws/doc/:designId`)
+   * to the Space App Host `DocumentHub` so agent edits (`crystal_patch_design`)
+   * reflect immediately on the canvas.
    */
   connectLiveSync(
     designId: string,
@@ -246,27 +316,71 @@ export class AuraCrystalBackendClient {
     if (typeof window === "undefined" || typeof WebSocket === "undefined") {
       return { send: () => {}, close: () => {} };
     }
-    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${protocol}//${window.location.host}/ws/doc/${encodeURIComponent(designId)}`;
-    const ws = new WebSocket(wsUrl);
 
-    ws.addEventListener("message", (event) => {
-      if (typeof event.data !== "string") return;
-      try {
-        onMessage(JSON.parse(event.data) as WsServerMessage);
-      } catch {
-        // Ignore malformed server frames.
-      }
-    });
+    let closed = false;
+    let ws: WebSocket | null = null;
+    const queued: WsClientMessage[] = [];
+
+    const openSocket = (sessionNonce?: string) => {
+      if (closed) return;
+      const wsUrl = buildLiveSyncWebSocketUrl(
+        window.location.protocol,
+        window.location.host,
+        designId,
+      );
+      const protocols = buildLiveSyncProtocols(sessionNonce);
+      const socket = new WebSocket(wsUrl, protocols);
+      ws = socket;
+
+      socket.addEventListener("open", () => {
+        if (closed) {
+          socket.close();
+          return;
+        }
+        while (queued.length > 0 && socket.readyState === WebSocket.OPEN) {
+          const next = queued.shift();
+          if (next) socket.send(JSON.stringify(next));
+        }
+      });
+
+      socket.addEventListener("message", (event) => {
+        if (closed || typeof event.data !== "string") return;
+        try {
+          onMessage(JSON.parse(event.data) as WsServerMessage);
+        } catch {
+          // Ignore malformed server frames.
+        }
+      });
+    };
+
+    const existingNonce = this.sdk?.getInit?.()?.sessionNonce;
+    if (existingNonce) {
+      openSocket(existingNonce);
+    } else if (this.sdk?.ready) {
+      void this.sdk
+        .ready()
+        .then((init) => openSocket(init?.sessionNonce))
+        .catch(() => openSocket(undefined));
+    } else {
+      openSocket(undefined);
+    }
 
     return {
       send: (msg) => {
-        if (ws.readyState === WebSocket.OPEN) {
+        if (closed) return;
+        if (ws && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify(msg));
+        } else {
+          queued.push(msg);
         }
       },
       close: () => {
-        ws.close();
+        closed = true;
+        queued.length = 0;
+        if (ws) {
+          ws.close();
+          ws = null;
+        }
       },
     };
   }

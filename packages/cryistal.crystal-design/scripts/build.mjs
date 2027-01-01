@@ -9,7 +9,7 @@ const target = process.argv[2] ?? "all";
 
 async function buildBackend() {
   await esbuild.build({
-    entryPoints: [path.join(moduleRoot, "src/backend/index.ts")],
+    entryPoints: [path.join(pkgRoot, "src/backend/index.ts")],
     bundle: true,
     platform: "node",
     format: "cjs",
@@ -21,7 +21,7 @@ async function buildBackend() {
 
 async function buildUiShell() {
   await esbuild.build({
-    entryPoints: [path.join(moduleRoot, "src/ui/index.tsx")],
+    entryPoints: [path.join(pkgRoot, "src/ui/index.tsx")],
     bundle: true,
     platform: "browser",
     format: "esm",
@@ -33,7 +33,10 @@ async function buildUiShell() {
       "react-dom/client",
       "react/jsx-runtime",
       "@aura/app-sdk",
+      "@aura/charts",
+      "@aura/ui",
       "lucide-react",
+      "zod",
     ],
     outfile: path.join(moduleRoot, "dist/ui.js"),
     sourcemap: true,
