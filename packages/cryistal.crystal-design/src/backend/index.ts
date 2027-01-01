@@ -66,6 +66,89 @@ function sanitizeExportFilename(raw: unknown): string {
   return base.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "");
 }
 
+const WORKSPACE_FILE_MIME_BY_EXT: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  svg: "image/svg+xml",
+  bmp: "image/bmp",
+  ico: "image/x-icon",
+  avif: "image/avif",
+  tif: "image/tiff",
+  tiff: "image/tiff",
+  pdf: "application/pdf",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  csv: "text/csv",
+  html: "text/html",
+  htm: "text/html",
+  md: "text/markdown",
+  markdown: "text/markdown",
+  json: "application/json",
+  txt: "text/plain",
+  css: "text/css",
+  xml: "application/xml",
+  yaml: "text/yaml",
+  yml: "text/yaml",
+  zip: "application/zip",
+  crystal: "text/plain",
+  fig: "application/octet-stream",
+};
+
+function inferWorkspaceFileMime(filePath: string): string {
+  const dot = filePath.lastIndexOf(".");
+  if (dot <= 0 || dot === filePath.length - 1) {
+    return "application/octet-stream";
+  }
+  const ext = filePath.slice(dot + 1).toLowerCase();
+  return WORKSPACE_FILE_MIME_BY_EXT[ext] ?? "application/octet-stream";
+}
+
+function normalizeSafeWorkspaceRelPath(raw: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith("/") ||
+    trimmed.includes("\\") ||
+    trimmed.includes("\0")
+  ) {
+    return null;
+  }
+  const segments = trimmed.split("/").filter(Boolean);
+  if (segments.length === 0) return null;
+  for (const segment of segments) {
+    if (
+      segment === "." ||
+      segment === ".." ||
+      segment === ".git" ||
+      segment === "node_modules"
+    ) {
+      return null;
+    }
+  }
+  return segments.join("/");
+}
+
+function extractErrorCodeAndStatus(error: unknown): {
+  code: string | null;
+  status: number | null;
+  message: string;
+} {
+  if (!error || typeof error !== "object") {
+    return { code: null, status: null, message: String(error) };
+  }
+  const record = error as { code?: unknown; status?: unknown; message?: unknown };
+  return {
+    code: typeof record.code === "string" ? record.code : null,
+    status: typeof record.status === "number" ? record.status : null,
+    message: typeof record.message === "string" ? record.message : String(error),
+  };
+}
+
 export function activate(ctx: ModuleActivationContext): ModuleActivationExports {
   const workspaceFs =
     ctx.workspace?.fs ?? ctx.host?.workspace?.fs ?? ctx.capabilities?.workspace?.fs;
@@ -166,14 +249,99 @@ export function activate(ctx: ModuleActivationContext): ModuleActivationExports 
       const method = request.method.toUpperCase();
 
       if (method === "GET" && pathname === "/health") {
+        let hasWorkspaceFolder = false;
+        if (workspaceFs?.stat) {
+          try {
+            await workspaceFs.stat(".");
+            hasWorkspaceFolder = true;
+          } catch {
+            hasWorkspaceFolder = false;
+          }
+        }
         return jsonResponse({
           ok: true,
           moduleId: ctx.moduleId ?? "crystal-design",
           hasWorkspaceFs: Boolean(workspaceFs),
+          hasWorkspaceFolder,
+          hasReadBytes: typeof workspaceFs?.readBytes === "function",
           hasWriteBytes: typeof workspaceFs?.writeBytes === "function",
           hasAghub: Boolean(aghubApi),
           hasAghubVfs: typeof aghubApi?.readResource === "function",
         });
+      }
+
+      // ---- Raw binary file streaming from the Space workspace folder ----
+      if (method === "GET" && pathname === "/workspace/file") {
+        const relPath = normalizeSafeWorkspaceRelPath(
+          url.searchParams.get("path"),
+        );
+        if (!relPath) {
+          return jsonResponse(
+            {
+              error: "invalid_workspace_path",
+              message: "A safe Space-relative path query parameter is required.",
+            },
+            400,
+          );
+        }
+        if (!workspaceFs?.readBytes) {
+          return jsonResponse(
+            { error: "workspace_read_bytes_unavailable" },
+            501,
+          );
+        }
+        try {
+          const raw = (await workspaceFs.readBytes(relPath)) as
+            | Buffer
+            | Uint8Array
+            | string;
+          const bytes =
+            typeof raw === "string"
+              ? Buffer.from(raw, "base64")
+              : raw instanceof Uint8Array
+                ? raw
+                : new Uint8Array(raw);
+          const body = new Uint8Array(bytes.byteLength);
+          body.set(bytes);
+          return new Response(body, {
+            status: 200,
+            headers: {
+              "content-type": inferWorkspaceFileMime(relPath),
+              "content-length": String(body.byteLength),
+              "cache-control": "no-store",
+            },
+          });
+        } catch (error) {
+          if (isSpaceRootMissing(error)) {
+            return jsonResponse(
+              {
+                error: "space_root_missing",
+                message: "This Space has no attached workspace folder.",
+              },
+              409,
+            );
+          }
+          const { code, status, message } = extractErrorCodeAndStatus(error);
+          if (code === "ENOENT" || code === "workspace_file_not_found" || status === 404) {
+            return jsonResponse(
+              { error: "workspace_file_not_found", message },
+              404,
+            );
+          }
+          if (code === "workspace_file_too_large" || status === 413) {
+            return jsonResponse(
+              { error: "workspace_file_too_large", message },
+              413,
+            );
+          }
+          if (code === "workspace_not_a_file" || status === 400) {
+            return jsonResponse(
+              { error: code ?? "workspace_not_a_file", message },
+              400,
+            );
+          }
+          throw error;
+        }
       }
 
       // ---- Durable LocalLibraryHost endpoints for full Crystal WASM editor ----

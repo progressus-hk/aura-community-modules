@@ -55,10 +55,49 @@ export interface AuraPromptInputLike {
   cancelLabel?: string;
 }
 
+export interface AuraSpaceFileFilterLike {
+  label?: string;
+  extensions?: string[];
+  mediaTypes?: string[];
+}
+
+export interface AuraPickSpaceFilesInputLike {
+  title?: string;
+  description?: string;
+  multiple?: boolean;
+  initialDir?: string;
+  filters?: AuraSpaceFileFilterLike[];
+  allowExternalImport?: boolean;
+  importTargetDir?: string;
+  confirmLabel?: string;
+  includeBytes?: boolean;
+}
+
+export interface AuraPickedSpaceFileLike {
+  path: string;
+  name: string;
+  size: number;
+  mimeType: string;
+  importedFromExternal?: boolean;
+  bytesBase64?: string;
+}
+
+export interface AuraPickSpaceFilesResultLike {
+  confirmed: boolean;
+  action: "confirm" | "cancel" | "dismiss";
+  files: AuraPickedSpaceFileLike[];
+}
+
 export interface AuraSdkLike {
   ready?: () => Promise<AuraInitPayloadLike>;
   getInit?: () => AuraInitPayloadLike | null;
   dispose?: () => void;
+  state?: {
+    get: <T = unknown>(key: string) => Promise<T | null>;
+    set: (key: string, value: unknown) => Promise<void>;
+    delete?: (key: string) => Promise<void>;
+    list?: () => Promise<string[]>;
+  };
   ui?: {
     getTheme?: () => Promise<"light" | "dark">;
     toast?: (input: string | AuraToastInputLike) => Promise<void>;
@@ -74,6 +113,9 @@ export interface AuraSdkLike {
             confirmLabel?: string;
           },
     ) => Promise<boolean>;
+    pickSpaceFiles?: (
+      input?: AuraPickSpaceFilesInputLike,
+    ) => Promise<AuraPickSpaceFilesResultLike>;
     hideTopBar?: () => Promise<void>;
     showTopBar?: () => Promise<void>;
     setTopBarVisible?: (visible: boolean) => Promise<void>;

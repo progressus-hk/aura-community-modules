@@ -115,7 +115,7 @@
             },
             "crystalSource": {
               "type": "string",
-              "description": "Updated .crystal JSX-like design source."
+              "description": "Updated .crystal v1 source (<Crystal version=\"1\" baseFontSize={16}><Tokens id=\"aura\" name=\"Aura\">...</Tokens><Page id=\"page-1\" name=\"Main\"><Frame id=\"root\" name=\"Screen\" x={0} y={0} w={1280} h={800} fill=\"#ffffff\"><Text id=\"t1\" x={24} y={24} w={300} h={32} size={20} weight={600} fill=\"#191919\"><p><span size={20} weight={600}>Title</span></p></Text></Frame></Page></Crystal>)."
             },
             "summary": {
               "type": "string",

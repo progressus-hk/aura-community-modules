@@ -516,7 +516,7 @@ export class CrystalDocumentHub {
     const subscribedIds = new Set<string>();
 
     const subscribe = async (designId: string) => {
-      const id = normalizeDesignId(designId);
+      const id = designId === "*" ? "*" : normalizeDesignId(designId);
       let set = this.subscribers.get(id);
       if (!set) {
         set = new Set();
@@ -524,7 +524,7 @@ export class CrystalDocumentHub {
       }
       set.add(ws);
       subscribedIds.add(id);
-      const doc = await this.getDesign(id);
+      const doc = id === "*" ? null : await this.getDesign(id);
       const msg: WsServerMessage = {
         type: "subscribed",
         designId: id,
@@ -605,8 +605,14 @@ export class CrystalDocumentHub {
     doc: CrystalDesignDocument,
     origin: "editor" | "agent" | "aghub",
   ): void {
-    const peers = this.subscribers.get(doc.id);
-    if (!peers || peers.size === 0) return;
+    const targets = new Set<HostWebSocketConnection>();
+    for (const peer of this.subscribers.get(doc.id) ?? []) {
+      targets.add(peer);
+    }
+    for (const peer of this.subscribers.get("*") ?? []) {
+      targets.add(peer);
+    }
+    if (targets.size === 0) return;
     const msg: WsServerMessage = {
       type: "design_updated",
       designId: doc.id,
@@ -617,7 +623,7 @@ export class CrystalDocumentHub {
       tokens: doc.tokens,
       comments: doc.comments,
     };
-    for (const peer of peers) {
+    for (const peer of targets) {
       this.safeSend(peer, msg);
     }
   }

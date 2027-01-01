@@ -13,6 +13,11 @@ import type {
 } from "../src/backend/host-types";
 import type { AgHubMountSummary } from "../src/shared/types";
 import {
+  createStarterCrystalSource,
+  extractCrystalTokensFromSource,
+  normalizeCrystalSourceForFormat,
+} from "../src/shared/crystal-parser";
+import {
   buildLiveSyncProtocols,
   buildLiveSyncWebSocketUrl,
 } from "../src/ui/host/aura-client-host";
@@ -363,6 +368,23 @@ describe("@aura-community/crystal-design", () => {
     );
     expect(clientHostSrc).toContain("localLibraryIdentity:");
 
+    // AccountMenu override removes cloud Sign in / Sign out items cleanly.
+    const accountMenuSrc = readFileSync(
+      path.resolve(__dirname, "../src/ui/full/AuraAccountMenu.tsx"),
+      "utf8",
+    );
+    expect(accountMenuSrc).not.toContain("Sign in");
+    expect(accountMenuSrc).not.toContain("Sign out");
+    expect(accountMenuSrc).toContain("Settings");
+
+    const viteFullSrc = readFileSync(
+      path.resolve(__dirname, "../vite.full.config.ts"),
+      "utf8",
+    );
+    expect(viteFullSrc).toContain("@/features/auth/account-menu/AccountMenu");
+    expect(viteFullSrc).toContain("AuraAccountMenu.tsx");
+    expect(viteFullSrc).toContain("@repo/crystal-format");
+
     // Static @aura/app-sdk imports prevent missing aura:init handshake on iframe.onload.
     for (const entryRel of [
       "../src/ui/index.tsx",
@@ -391,7 +413,40 @@ describe("@aura-community/crystal-design", () => {
     expect(buildLiveSyncProtocols(undefined)).toEqual(["aura-ws"]);
   });
 
-  it("persists .crystal files to workspace.fs, broadcasts /api/ws/doc updates, normalizes HTTP routes, and emits Aura Deliverable Cards", async () => {
+  it("normalizes legacy shorthand .crystal markup into Crystal v1 format and extracts native v1 tokens", () => {
+    const legacyStagingSample = `<Crystal title="Aura 工作區首頁" format="1">
+<Tokens>
+<Token name="color.ink" category="color" value="#192A28" />
+<Token name="radius.control" category="radius" value="6px" />
+</Tokens>
+<Page id="page-1" name="工作區首頁">
+<Frame id="frame-root" name="Aura Home" x={0} y={0} w={1280} h={800} fill="#FAF9F4">
+<Text id="logo" x={56} y={21} content="✳ Aura" fontSize={28} fontWeight={800} color="$color.ink" />
+<Rect id="search" x={912} y={20} w={248} h={40} radius={20} fill="#EEEDE6" />
+<Ellipse id="avatar" x={1184} y={20} w={40} h={40} fill="#D7D0FF" />
+</Frame>
+</Page>
+</Crystal>`;
+
+    const normalized = normalizeCrystalSourceForFormat(legacyStagingSample);
+    expect(normalized).toContain('<Crystal version="1" baseFontSize={16}>');
+    expect(normalized).not.toContain('format="1"');
+    expect(normalized).toContain('color.ink: color = "#192A28"');
+    expect(normalized).toContain('radius.control: borderRadius = "6px"');
+    expect(normalized).toContain('fill="{color.ink}"');
+    expect(normalized).toContain(
+      '<p><span size={28} weight={800}>✳ Aura</span></p></Text>',
+    );
+
+    // Starter template uses native Crystal v1 syntax and extracts tokens cleanly.
+    const starter = createStarterCrystalSource("Design System");
+    expect(starter).toContain('<Crystal version="1" baseFontSize={16}>');
+    const tokens = extractCrystalTokensFromSource(starter);
+    expect(tokens.map((t) => t.name)).toContain("color.workbench-blue");
+    expect(tokens.map((t) => t.name)).toContain("radius.control");
+  });
+
+  it("persists .crystal files to workspace.fs, broadcasts /api/ws/doc updates (including wildcard *), normalizes HTTP routes, and emits Aura Deliverable Cards", async () => {
     const fs = createMemoryWorkspaceFs();
     const state = createMemoryState();
     const { api: aghub } = createFakeAghub("rw");
@@ -404,7 +459,9 @@ describe("@aura-community/crystal-design", () => {
 
     const mod = activate(ctx);
     const ws = new FakeWebSocket("ws-1", "/api/ws/doc/checkout");
+    const wildcardWs = new FakeWebSocket("ws-all", "/api/ws/doc/*");
     mod.websocket(ws, { path: "/api/ws/doc/checkout", headers: {} });
+    mod.websocket(wildcardWs, { path: "/api/ws/doc/*", headers: {} });
 
     // Both /api/health and /health work via route normalization.
     expect((await mod.fetch(new Request("http://localhost/api/health"))).status).toBe(200);
@@ -441,9 +498,12 @@ describe("@aura-community/crystal-design", () => {
     const diskContent = await fs.readFile("designs/checkout.crystal");
     expect(diskContent).toBe(source);
 
-    // Verify WebSocket broadcast reached connected canvas
+    // Verify WebSocket broadcast reached both design-scoped and wildcard (`*`) subscribers
     expect(
       ws.sent.some((raw) => raw.includes('"type":"design_updated"')),
+    ).toBe(true);
+    expect(
+      wildcardWs.sent.some((raw) => raw.includes('"designId":"checkout"')),
     ).toBe(true);
 
     // Verify crystal_read_design elides large inline base64 data URLs
@@ -863,5 +923,49 @@ describe("@aura-community/crystal-design", () => {
       section: "tokens",
       body: "L2 body",
     });
+
+    // 5. Raw binary streaming via GET /api/workspace/file?path=...
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    fs.readBytes = async (relPath: string) => {
+      if (relPath === "assets/hero.png") return pngBytes;
+      throw Object.assign(new Error(`ENOENT: ${relPath}`), { code: "ENOENT" });
+    };
+    fs.stat = async () => ({
+      path: ".",
+      kind: "directory",
+      size: 0,
+      modifiedAt: new Date().toISOString(),
+    });
+
+    const healthResp = (await (
+      await modAfterRestart.fetch(new Request("http://localhost/api/health"))
+    ).json()) as { hasWorkspaceFolder: boolean; hasReadBytes: boolean };
+    expect(healthResp.hasWorkspaceFolder).toBe(true);
+    expect(healthResp.hasReadBytes).toBe(true);
+
+    const fileResp = await modAfterRestart.fetch(
+      new Request("http://localhost/api/workspace/file?path=assets/hero.png"),
+    );
+    expect(fileResp.status).toBe(200);
+    expect(fileResp.headers.get("content-type")).toBe("image/png");
+    expect(Buffer.from(await fileResp.arrayBuffer())).toEqual(pngBytes);
+
+    const traversalResp = await modAfterRestart.fetch(
+      new Request("http://localhost/api/workspace/file?path=../secret.txt"),
+    );
+    expect(traversalResp.status).toBe(400);
+
+    const missingResp = await modAfterRestart.fetch(
+      new Request("http://localhost/api/workspace/file?path=assets/missing.png"),
+    );
+    expect(missingResp.status).toBe(404);
+
+    // ClientHost hooks pickFiles through aura.ui.pickSpaceFiles + /api/workspace/file.
+    const clientHostSrc = readFileSync(
+      path.resolve(__dirname, "../src/ui/full/createAuraCrystalClientHost.ts"),
+      "utf8",
+    );
+    expect(clientHostSrc).toContain("sdk?.ui?.pickSpaceFiles");
+    expect(clientHostSrc).toContain("/api/workspace/file?path=");
   });
 });

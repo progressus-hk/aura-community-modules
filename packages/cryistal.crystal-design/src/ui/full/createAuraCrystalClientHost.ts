@@ -27,7 +27,10 @@ import { createDetachedRenderCoreHost } from "../../../upstream/apps/web/src/hos
 import { downloadBlob } from "../../../upstream/apps/web/src/host/downloadBlob";
 import { createImagePreparationWorker } from "../../../upstream/apps/web/src/host/image-preparation/imagePreparationClient";
 import { loadRenderCore } from "../../../upstream/apps/web/src/host/loadRenderCore.web";
-import type { AuraSdkLike } from "../host/aura-client-host";
+import type {
+  AuraSdkLike,
+  AuraSpaceFileFilterLike,
+} from "../host/aura-client-host";
 
 function uint8ToBase64(bytes: Uint8Array): string {
   const CHUNK_SIZE = 0x8000;
@@ -336,6 +339,134 @@ export const AURA_LOCAL_USER_ID = "aura-space-designer";
 export const AURA_DEFAULT_LIBRARY_ID = "aura-space-library";
 const VALID_IDENTITY_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
+function mapPickFilesFilters(
+  filters: PickFilesRequest["filters"],
+): AuraSpaceFileFilterLike[] | undefined {
+  if (!filters || filters.length === 0) return undefined;
+  return filters.map((filter) => ({
+    ...(filter.label ? { label: filter.label } : {}),
+    ...(filter.extensions.length > 0 ? { extensions: [...filter.extensions] } : {}),
+    ...(filter.mediaTypes && filter.mediaTypes.length > 0
+      ? { mediaTypes: [...filter.mediaTypes] }
+      : {}),
+  }));
+}
+
+function buildPickerTitle(request: PickFilesRequest): string {
+  const firstLabel = request.filters?.[0]?.label?.trim();
+  if (firstLabel) {
+    return `Select ${firstLabel} from workspace`;
+  }
+  return request.selection === "multiple"
+    ? "Select files from workspace"
+    : "Select file from workspace";
+}
+
+export function createAuraPickFilesHandler(
+  sdk: AuraSdkLike | null | undefined,
+  doFetch: (input: string, init?: RequestInit) => Promise<Response>,
+): (request: PickFilesRequest) => Promise<PickFilesResult> {
+  return async (request: PickFilesRequest): Promise<PickFilesResult> => {
+    if (request.kind === "directory" || request.kind === "file-or-directory") {
+      return {
+        status: "failed",
+        code: "unavailable",
+        retryable: false,
+      };
+    }
+
+    const pickSpaceFiles = sdk?.ui?.pickSpaceFiles;
+    if (typeof pickSpaceFiles !== "function") {
+      return pickBrowserFiles(request);
+    }
+
+    let canStreamFromBackend = false;
+    try {
+      const healthRes = await doFetch("/api/health", { method: "GET" });
+      if (healthRes.ok) {
+        const health = (await healthRes.json().catch(() => null)) as {
+          hasWorkspaceFolder?: unknown;
+          hasReadBytes?: unknown;
+        } | null;
+        canStreamFromBackend =
+          health?.hasWorkspaceFolder === true && health?.hasReadBytes === true;
+      }
+    } catch {
+      canStreamFromBackend = false;
+    }
+
+    let result;
+    try {
+      result = await pickSpaceFiles({
+        title: buildPickerTitle(request),
+        description:
+          "Choose a file from this Space workspace, or import from your computer into the workspace folder.",
+        multiple: request.selection === "multiple",
+        filters: mapPickFilesFilters(request.filters),
+        allowExternalImport: true,
+        confirmLabel: "Import",
+        includeBytes: !canStreamFromBackend,
+      });
+    } catch {
+      // Fallback to browser file input if the Aura host predates `ui.pickSpaceFiles`.
+      return pickBrowserFiles(request);
+    }
+
+    if (!result.confirmed || result.files.length === 0) {
+      return { status: "cancelled" };
+    }
+
+    const selected: PickedFile[] = result.files.map((picked) => ({
+      name: picked.name,
+      size: picked.size,
+      mediaType: picked.mimeType || undefined,
+      toFile: async () => {
+        const fallbackType = picked.mimeType || "application/octet-stream";
+        if (typeof picked.bytesBase64 === "string") {
+          const bytes = base64ToUint8(picked.bytesBase64);
+          return new File(
+            [
+              bytes.buffer.slice(
+                bytes.byteOffset,
+                bytes.byteOffset + bytes.byteLength,
+              ) as ArrayBuffer,
+            ],
+            picked.name,
+            { type: fallbackType },
+          );
+        }
+        const res = await doFetch(
+          `/api/workspace/file?path=${encodeURIComponent(picked.path)}`,
+          { method: "GET" },
+        );
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          throw new Error(
+            text || `Failed to read workspace file "${picked.path}" (${res.status})`,
+          );
+        }
+        const buf = await res.arrayBuffer();
+        const headerType = res.headers
+          .get("content-type")
+          ?.split(";")[0]
+          ?.trim();
+        return new File([buf], picked.name, {
+          type:
+            headerType && headerType !== "application/octet-stream"
+              ? headerType
+              : fallbackType,
+        });
+      },
+    }));
+
+    const [first, ...rest] = selected;
+    if (!first) {
+      return { status: "cancelled" };
+    }
+    return { status: "selected", files: [first, ...rest] };
+  };
+}
+
 export function createAuraCrystalClientHost(
   sdk?: AuraSdkLike | null,
 ): ClientHost {
@@ -379,7 +510,7 @@ export function createAuraCrystalClientHost(
     navigation: createHashNavigation(),
     publicApplicationOrigin: () => null,
     files: {
-      pickFiles: pickBrowserFiles,
+      pickFiles: createAuraPickFilesHandler(sdk, doFetch),
       async save(data, filename, mimeType) {
         try {
           const bytes =

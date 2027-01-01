@@ -48,6 +48,10 @@ const AURA_RUNTIME_EXTERNALS = new Set([
 
 function auraResolveFromWebPlugin(): Plugin {
   const webSyntheticImporter = resolve(webRoot, "src/main.tsx");
+  const productSyntheticImporter = resolve(
+    upstreamRoot,
+    "packages/client/product/src/ProductApp.tsx",
+  );
   const pkgPrefix = `${pkgRoot}/`;
   const upstreamPrefix = `${upstreamRoot}/`;
   return {
@@ -64,7 +68,12 @@ function auraResolveFromWebPlugin(): Plugin {
         return null;
       }
       if (importer.startsWith(pkgPrefix) && !importer.startsWith(upstreamPrefix)) {
-        return this.resolve(source, webSyntheticImporter, {
+        const fromWeb = await this.resolve(source, webSyntheticImporter, {
+          ...options,
+          skipSelf: true,
+        });
+        if (fromWeb) return fromWeb;
+        return this.resolve(source, productSyntheticImporter, {
           ...options,
           skipSelf: true,
         });
@@ -80,10 +89,24 @@ export default defineConfig({
   base: "./",
   resolve: {
     dedupe: ["react", "react-dom"],
-    alias: {
-      "@": resolve(upstreamRoot, "packages/client/product/src"),
-      "@repo/render-core": resolve(upstreamRoot, "packages/render-core"),
-    },
+    alias: [
+      {
+        find: "@/features/auth/account-menu/AccountMenu",
+        replacement: resolve(pkgRoot, "src/ui/full/AuraAccountMenu.tsx"),
+      },
+      {
+        find: "@",
+        replacement: resolve(upstreamRoot, "packages/client/product/src"),
+      },
+      {
+        find: "@repo/render-core",
+        replacement: resolve(upstreamRoot, "packages/render-core"),
+      },
+      {
+        find: "@repo/crystal-format",
+        replacement: resolve(upstreamRoot, "packages/crystal-format/src/index.ts"),
+      },
+    ],
     extensions: viteExtensions({ host: "web" }),
   },
   plugins: [

@@ -11,6 +11,9 @@
  *   `PasswordAuthApi` including `providerSignIn: () => null`, and
  *   `ProductAccessApi`) without type assertions so Crystal UI hooks such as
  *   `useAuthActions()` never hit missing methods.
+ * - Exposes `onCatalogReady` so `FullCrystalAuraShell` can mirror Space
+ *   `.crystal` designs (including live agent `crystal_patch_design` edits)
+ *   directly into Crystal's live `WorkspaceCatalog` and Yjs `WorkspaceDoc`.
  *
  * Licensed under GNU AGPL-3.0-only.
  */
@@ -19,9 +22,23 @@ import { WORKSPACE_SUBPROTOCOLS } from "@repo/api-contracts";
 import type {
   ProductAuthService,
   ProductComposition,
+  ProductServices,
 } from "@repo/product/composition";
 import { createProductServices } from "@repo/product/createProductServices";
 import { getClientHost } from "@repo/product/platform";
+import type { WorkspaceCatalog } from "@repo/workspace";
+
+export interface AuraCrystalRuntimeHandle {
+  services: ProductServices;
+  catalog: WorkspaceCatalog;
+  accountId: string;
+  libraryId: string;
+}
+
+export interface AuraProductCompositionOptions {
+  onCatalogReady?: (runtime: AuraCrystalRuntimeHandle) => void;
+  onServicesDisposed?: () => void;
+}
 
 const offlineSnapshot = Object.freeze({
   status: "failed" as const,
@@ -33,7 +50,9 @@ const AUTH_DISABLED_RESULT = Object.freeze({
   code: "AUTH_DISABLED_IN_AURA",
 });
 
-export function createAuraProductComposition(): ProductComposition {
+export function createAuraProductComposition(
+  options?: AuraProductCompositionOptions,
+): ProductComposition {
   const localSession: ProductAuthService["session"] = Object.freeze({
     getSnapshot: () => offlineSnapshot,
     getProviders: () => Object.freeze([]),
@@ -85,13 +104,51 @@ export function createAuraProductComposition(): ProductComposition {
   return {
     screens: {},
     auth: localAuth,
-    createServices: (context, queryClient) =>
-      createProductServices({
+    createServices: (context, queryClient) => {
+      const services = createProductServices({
         context,
         queryClient,
         session: localAuth.session,
         localLibraryHost: getClientHost().localLibrary,
         localLibraryIdentity: getClientHost().localLibraryIdentity,
-      }),
+      });
+
+      const accountId =
+        context.kind === "local-library"
+          ? context.accountId
+          : context.access.userId;
+      const libraryId =
+        context.kind === "local-library"
+          ? context.libraryId
+          : "aura-space-library";
+
+      const origCreateCatalog =
+        services.workspaceCatalog.createWorkspaceCatalog.bind(
+          services.workspaceCatalog,
+        );
+
+      const wrappedServices: ProductServices = {
+        ...services,
+        workspaceCatalog: {
+          ...services.workspaceCatalog,
+          async createWorkspaceCatalog(signal, selection) {
+            const catalog = await origCreateCatalog(signal, selection);
+            options?.onCatalogReady?.({
+              services: wrappedServices,
+              catalog,
+              accountId,
+              libraryId,
+            });
+            return catalog;
+          },
+        },
+        async dispose() {
+          options?.onServicesDisposed?.();
+          await services.dispose?.();
+        },
+      };
+
+      return wrappedServices;
+    },
   };
 }
